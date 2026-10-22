@@ -12,7 +12,9 @@ public:
     Renderer(
         OptixDeviceContext optixContext,
         unsigned int width,
-        unsigned int height
+        unsigned int height,
+        const float3* vertices,
+        unsigned int numVertices
     );
 
     ~Renderer();
@@ -27,6 +29,7 @@ public:
 
 private:
     void createModule();
+    void buildAccel();
     void createProgramGroups();
     void createPipeline();
     void createSBT();
@@ -44,6 +47,14 @@ private:
 
     OptixShaderBindingTable sbt_ = {};
 
+    CUdeviceptr d_vertices_ = 0;
+    CUdeviceptr d_gasOutput_ = 0;
+
+    OptixTraversableHandle gasHandle_ = 0;
+    OptixProgramGroup hitgroupProgramGroup_ = nullptr;
+
+    CUdeviceptr d_hitgroupRecord_ = 0;
+
     LaunchParams launchParams_ = {};
 
     CUdeviceptr d_launchParams_ = 0;
@@ -54,4 +65,7 @@ private:
 
     unsigned int width_ = 0;
     unsigned int height_ = 0;
+
+    const float3* vertices_ = nullptr;
+    unsigned int numVertices_ = 0;
 };

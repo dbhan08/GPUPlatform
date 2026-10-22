@@ -13,13 +13,18 @@ struct __align__(OPTIX_SBT_RECORD_ALIGNMENT) SbtRecord {
 Renderer::Renderer(
     OptixDeviceContext optixContext,
     unsigned int width,
-    unsigned int height
+    unsigned int height,
+    const float3* vertices,
+    unsigned int numVertices
 ) {
     optixContext_ = optixContext;
     width_        = width;
     height_       = height;
+    vertices_     = vertices;
+    numVertices_  = numVertices;
 
     allocateBuffers();
+    buildAccel();
     createModule();
     createProgramGroups();
     createPipeline();
@@ -63,11 +68,15 @@ Renderer::~Renderer() {
     if (d_launchParams_)  CU_CHECK(cuMemFree(d_launchParams_));
     if (d_raygenRecord_)  CU_CHECK(cuMemFree(d_raygenRecord_));
     if (d_missRecord_)    CU_CHECK(cuMemFree(d_missRecord_));
+    if (d_vertices_) CU_CHECK(cuMemFree(d_vertices_));
+    if (d_gasOutput_) CU_CHECK(cuMemFree(d_gasOutput_));
+    if (d_hitgroupRecord_) CU_CHECK(cuMemFree(d_hitgroupRecord_));
 
     if (pipeline_)            OPTIX_CHECK(optixPipelineDestroy(pipeline_));
     if (raygenProgramGroup_)  OPTIX_CHECK(optixProgramGroupDestroy(raygenProgramGroup_));
     if (missProgramGroup_)    OPTIX_CHECK(optixProgramGroupDestroy(missProgramGroup_));
     if (module_)              OPTIX_CHECK(optixModuleDestroy(module_));
+    if (hitgroupProgramGroup_) OPTIX_CHECK(optixProgramGroupDestroy(hitgroupProgramGroup_));
 }
 
 
@@ -86,6 +95,77 @@ void Renderer::allocateBuffers() {
 
 }
 
+void Renderer::buildAccel() {
+    const size_t verticesSize = numVertices_ * sizeof(float3);
+
+    CU_CHECK(cuMemAlloc(&d_vertices_, verticesSize));
+    CU_CHECK(cuMemcpyHtoD(
+        d_vertices_,
+        vertices_,
+        verticesSize
+    ));
+
+    unsigned int triangleFlags[] = {
+        OPTIX_GEOMETRY_FLAG_NONE
+    };
+
+    OptixBuildInput buildInput = {};
+    buildInput.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
+
+    buildInput.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
+    buildInput.triangleArray.vertexStrideInBytes = sizeof(float3);
+    buildInput.triangleArray.numVertices = numVertices_;
+    buildInput.triangleArray.vertexBuffers = &d_vertices_;
+    buildInput.triangleArray.flags = triangleFlags;
+    buildInput.triangleArray.numSbtRecords = 1;
+
+    OptixAccelBuildOptions accelOptions = {};
+    accelOptions.buildFlags = OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
+    accelOptions.operation = OPTIX_BUILD_OPERATION_BUILD;
+
+    OptixAccelBufferSizes bufferSizes = {};
+
+    OPTIX_CHECK(optixAccelComputeMemoryUsage(
+        optixContext_,
+        &accelOptions,
+        &buildInput,
+        1,
+        &bufferSizes
+    ));
+
+    CUdeviceptr d_temp = 0;
+
+    CU_CHECK(cuMemAlloc(
+        &d_temp,
+        bufferSizes.tempSizeInBytes
+    ));
+
+    CU_CHECK(cuMemAlloc(
+        &d_gasOutput_,
+        bufferSizes.outputSizeInBytes
+    ));
+
+    OPTIX_CHECK(optixAccelBuild(
+        optixContext_,
+        0,
+        &accelOptions,
+        &buildInput,
+        1,
+        d_temp,
+        bufferSizes.tempSizeInBytes,
+        d_gasOutput_,
+        bufferSizes.outputSizeInBytes,
+        &gasHandle_,
+        nullptr,
+        0
+    ));
+
+    CU_CHECK(cuStreamSynchronize(0));
+    CU_CHECK(cuMemFree(d_temp));
+
+    launchParams_.traversable = gasHandle_;
+}
+
 
 void Renderer::createModule() {
     pipelineCompileOptions_ = {};
@@ -95,7 +175,7 @@ void Renderer::createModule() {
     pipelineCompileOptions_.numAttributeValues               = 0;
     pipelineCompileOptions_.exceptionFlags                   = OPTIX_EXCEPTION_FLAG_NONE;
     pipelineCompileOptions_.pipelineLaunchParamsVariableName = "optixLaunchParams";
-    pipelineCompileOptions_.usesPrimitiveTypeFlags           = OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM;
+    pipelineCompileOptions_.usesPrimitiveTypeFlags           = OPTIX_PRIMITIVE_TYPE_FLAGS_TRIANGLE;
 
     OptixModuleCompileOptions moduleCompileOptions = {};
     moduleCompileOptions.maxRegisterCount = OPTIX_COMPILE_DEFAULT_MAX_REGISTER_COUNT;
@@ -147,6 +227,27 @@ void Renderer::createProgramGroups() {
         std::cout << "Raygen program group log:\n" << log << std::endl;
     }
 
+    OptixProgramGroupDesc hitgroupDesc = {};
+    hitgroupDesc.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+    hitgroupDesc.hitgroup.moduleCH = module_;
+    hitgroupDesc.hitgroup.entryFunctionNameCH = "__closesthit__";
+
+    logSize = sizeof(log);
+
+    OPTIX_CHECK(optixProgramGroupCreate(
+        optixContext_,
+        &hitgroupDesc,
+        1,
+        &programGroupOptions,
+        log,
+        &logSize,
+        &hitgroupProgramGroup_
+    ));
+
+    if (logSize > 1) {
+        std::cout << "Hitgroup program group log:\n" << log << std::endl;
+    }
+
     OptixProgramGroupDesc missDesc = {};
     missDesc.kind = OPTIX_PROGRAM_GROUP_KIND_MISS;
     missDesc.miss.module = module_;
@@ -174,6 +275,7 @@ void Renderer::createProgramGroups() {
 void Renderer::createPipeline() {
     OptixProgramGroup programGroups[] = {
         raygenProgramGroup_,
+        hitgroupProgramGroup_,
         missProgramGroup_
     };
 
@@ -188,7 +290,7 @@ void Renderer::createPipeline() {
         &pipelineCompileOptions_,
         &linkOptions,
         programGroups,
-        2,
+        3,
         log,
         &logSize,
         &pipeline_
@@ -199,17 +301,26 @@ void Renderer::createPipeline() {
 void Renderer::createSBT() {
     SbtRecord raygenRecord = {};
     SbtRecord missRecord   = {};
+    SbtRecord hitgroupRecord = {};
 
     OPTIX_CHECK(optixSbtRecordPackHeader(raygenProgramGroup_, &raygenRecord));
     OPTIX_CHECK(optixSbtRecordPackHeader(missProgramGroup_, &missRecord));
+    OPTIX_CHECK(optixSbtRecordPackHeader(hitgroupProgramGroup_, &hitgroupRecord));
+
 
     CU_CHECK(cuMemAlloc(&d_raygenRecord_, sizeof(SbtRecord)));
     CU_CHECK(cuMemAlloc(&d_missRecord_, sizeof(SbtRecord)));
+    CU_CHECK(cuMemAlloc(&d_hitgroupRecord_, sizeof(SbtRecord)));
 
     CU_CHECK(cuMemcpyHtoD(d_raygenRecord_, &raygenRecord, sizeof(SbtRecord)));
     CU_CHECK(cuMemcpyHtoD(d_missRecord_, &missRecord, sizeof(SbtRecord)));
+    CU_CHECK(cuMemcpyHtoD(d_hitgroupRecord_, &hitgroupRecord, sizeof(SbtRecord)));
 
     sbt_.raygenRecord = d_raygenRecord_;
+
+    sbt_.hitgroupRecordBase = d_hitgroupRecord_;
+    sbt_.hitgroupRecordStrideInBytes = sizeof(SbtRecord);
+    sbt_.hitgroupRecordCount = 1;
 
     sbt_.missRecordBase = d_missRecord_;
     sbt_.missRecordStrideInBytes = sizeof(SbtRecord);

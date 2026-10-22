@@ -6,6 +6,21 @@
 extern "C" __constant__ LaunchParams optixLaunchParams;
 
 
+extern "C" __global__ void __closesthit__() {
+    const float3 color = make_float3(1.0f, 0.85f, 0.0f);
+
+    const uint3 launch_idx = optixGetLaunchIndex();
+
+    const unsigned int pixelIndex =
+        launch_idx.y * optixLaunchParams.width + launch_idx.x;
+
+    optixLaunchParams.frameBuffer[pixelIndex] =
+        make_float4(color.x, color.y, color.z, 1.0f);
+}
+
+
+
+
 extern "C" __global__ void __miss__radiance()
 {
     const uint3 launch_idx = optixGetLaunchIndex();
@@ -66,8 +81,7 @@ extern "C" __global__ void __raygen__renderFrame() {
     rayDirection.y /= length;
     rayDirection.z /= length;
     optixTrace(
-    static_cast<OptixTraversableHandle>(0), // scene to trace through
-                                           // 0 because Phase 2 has no geometry / acceleration structure yet
+    optixLaunchParams.traversable,         // scene to trace through
 
     rayOrigin,                             // where the ray starts
                                            // for now: camera at (0,0,0)
@@ -83,7 +97,6 @@ extern "C" __global__ void __raygen__renderFrame() {
 
     0.0f,                                  // ray time
                                            // only matters for motion blur / time-varying geometry
-                                           // not used in Phase 2
 
     OptixVisibilityMask(255),              // which geometry this ray is allowed to see
                                            // 255 = all 8 visibility bits enabled
@@ -96,7 +109,6 @@ extern "C" __global__ void __raygen__renderFrame() {
 
     1,                                     // SBT stride
                                            // move by 1 record per ray type
-                                           // Phase 2 only has one ray type
 
     0                                      // miss SBT index
                                            // use miss record 0, which will point to __miss__radiance
