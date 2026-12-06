@@ -25,6 +25,7 @@ Window::Window(int width, int height, const char* title) {
     }
 
     glfwMakeContextCurrent(window_);
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
     if (!gladLoadGL(glfwGetProcAddress)) {
         std::cerr << "OpenGL error: failed to initialize GLAD" << std::endl;
@@ -45,11 +46,66 @@ bool Window::shouldClose() const {
     return glfwWindowShouldClose(window_);
 }
 
+
+bool Window::keyDown(Key k) const {
+    int glfwKey = 0;
+
+    switch (k) {
+        case Key::W:      glfwKey = GLFW_KEY_W;          break;
+        case Key::A:      glfwKey = GLFW_KEY_A;          break;
+        case Key::S:      glfwKey = GLFW_KEY_S;          break;
+        case Key::D:      glfwKey = GLFW_KEY_D;          break;
+        case Key::Space:  glfwKey = GLFW_KEY_SPACE;      break;
+        case Key::LShift: glfwKey = GLFW_KEY_LEFT_SHIFT; break;
+    }
+
+    return glfwGetKey(window_, glfwKey) == GLFW_PRESS;
+}
+
+void Window::getMouseDelta(double& dx, double& dy) {
+    dx = mouseDx_;
+    dy = mouseDy_;
+
+    mouseDx_ = 0.0;
+    mouseDy_ = 0.0;
+}
+
+
+double Window::deltaTime() const {
+    return currentDt_;
+}
+
 void Window::pollEvents() {
     glfwPollEvents();
 
     if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         glfwSetWindowShouldClose(window_, GLFW_TRUE);
+    }
+
+
+    double now = glfwGetTime();
+    if (lastFrameTime_ == 0.0) {
+        currentDt_ = 0.0;
+    } else {
+        currentDt_ = now - lastFrameTime_;
+    }
+    lastFrameTime_ = now;
+
+    double mx, my;
+    glfwGetCursorPos(window_, &mx, &my);
+
+    if (firstMouse_) {
+        lastMouseX_ = mx;
+        lastMouseY_ = my;
+        firstMouse_ = false;
+        mouseDx_ = 0.0;
+        mouseDy_ = 0.0;
+    } else {
+        mouseDx_ += mx - lastMouseX_;
+        mouseDy_ += my - lastMouseY_;
+
+        lastMouseX_ = mx;
+        lastMouseY_ = my;
     }
 }
 

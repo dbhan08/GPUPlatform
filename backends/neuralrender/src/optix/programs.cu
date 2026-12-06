@@ -55,19 +55,19 @@ extern "C" __global__ void __raygen__renderFrame() {
 
   const float u = 2.0f * ((static_cast<float>(launch_idx.x) + 0.5f) / static_cast<float>(w)) - 1.0f;
 
-  const float v = 1.0f - 2.0f * ((static_cast<float>(launch_idx.y) + 0.5f)/ static_cast<float>(h));
+  const float v = 2.0f * ((static_cast<float>(launch_idx.y) + 0.5f)/ static_cast<float>(h));
 
   const float aspectRatio =
       static_cast<float>(w) / static_cast<float>(h);
 
-  const float3 rayOrigin = make_float3(0.0f, 0.0f, 0.0f);
+  const CameraBasis& cam = optixLaunchParams.camera;
+  const float scale = cam.tanHalfFov;
 
-  const float3 imagePlanePoint = make_float3(u * aspectRatio, v, -1.0f);
 
   float3 rayDirection = make_float3(
-    imagePlanePoint.x - rayOrigin.x,
-    imagePlanePoint.y - rayOrigin.y,
-    imagePlanePoint.z - rayOrigin.z
+    cam.forward.x + u * aspectRatio * scale * cam.right.x + v * scale * cam.up.x,
+    cam.forward.y + u * aspectRatio * scale * cam.right.y + v * scale * cam.up.y,
+    cam.forward.z + u * aspectRatio * scale * cam.right.z + v * scale * cam.up.z
   );
 
 
@@ -83,8 +83,8 @@ extern "C" __global__ void __raygen__renderFrame() {
     optixTrace(
     optixLaunchParams.traversable,         // scene to trace through
 
-    rayOrigin,                             // where the ray starts
-                                           // for now: camera at (0,0,0)
+    cam.position,                             // where the ray starts
+                                          
 
     rayDirection,                          // normalized direction the ray travels
                                            // built from the current pixel's image-plane position

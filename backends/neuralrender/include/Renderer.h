@@ -5,7 +5,11 @@
 
 #include <vector>
 
+
+#include "cameraBasis.h"
 #include "launchParams.h"
+
+
 
 class Renderer {
 public:
@@ -21,7 +25,9 @@ public:
 
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
+    
 
+    void updateCamera(const CameraBasis& basis);
     void render();
     void downloadFramebuffer(std::vector<float4>& pixels);
 
@@ -34,6 +40,8 @@ private:
     void createPipeline();
     void createSBT();
     void allocateBuffers();
+   
+
 
     OptixDeviceContext optixContext_ = nullptr;
 

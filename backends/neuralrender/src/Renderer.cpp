@@ -328,6 +328,9 @@ void Renderer::createSBT() {
 }
 
 
+void Renderer::updateCamera(const CameraBasis& basis) {
+    launchParams_.camera = basis;
+}
 void Renderer::downloadFramebuffer(std::vector<float4>& pixels) {
     pixels.resize(static_cast<size_t>(width_) * height_);
 

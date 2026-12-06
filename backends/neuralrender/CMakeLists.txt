@@ -64,6 +64,7 @@ target_include_directories(glad_gl_core_46 PUBLIC
 
 add_executable(neuralrender
     src/main.cpp
+    src/camera.cpp
     src/cudaContext.cpp
     src/optixContext.cpp
     src/Window.cpp
