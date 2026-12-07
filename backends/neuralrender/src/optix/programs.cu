@@ -1,21 +1,62 @@
 #include "launchParams.h"
+#include "sbtData.h"
+#include "vertex.h"
 
 
 #include <optix_device.h>
+#include <cstddef>
+#include <cstdint>
+
 
 extern "C" __constant__ LaunchParams optixLaunchParams;
 
 
 extern "C" __global__ void __closesthit__() {
-    const float3 color = make_float3(1.0f, 0.85f, 0.0f);
+    // Get the addresses of this mesh's GPU buffers from the SBT.
+    const HitgroupData* data =
+        (const HitgroupData*)optixGetSbtDataPointer();
+    const Vertex* vertices = (const Vertex*)data->vertices;
+    const unsigned* indices = (const unsigned*)data->indices;
 
-    const uint3 launch_idx = optixGetLaunchIndex();
+    // Each triangle occupies three slots in the index buffer.
+    std::size_t triangle = optixGetPrimitiveIndex();
+    std::size_t first = triangle * 3;
 
-    const unsigned int pixelIndex =
-        launch_idx.y * optixLaunchParams.width + launch_idx.x;
+    // Look up the normal at each of the hit triangle's corners.
+    float3 n0 = vertices[indices[first]].normal;
+    float3 n1 = vertices[indices[first + 1]].normal;
+    float3 n2 = vertices[indices[first + 2]].normal;
 
-    optixLaunchParams.frameBuffer[pixelIndex] =
-        make_float4(color.x, color.y, color.z, 1.0f);
+    // Use the hit location to decide how much each corner contributes.
+    float2 bary = optixGetTriangleBarycentrics();
+    float w1 = bary.x;
+    float w2 = bary.y;
+    float w0 = 1.0f - w1 - w2;
+
+    // Blend the three normals one component at a time.
+    float x = w0 * n0.x + w1 * n1.x + w2 * n2.x;
+    float y = w0 * n0.y + w1 * n1.y + w2 * n2.y;
+    float z = w0 * n0.z + w1 * n1.z + w2 * n2.z;
+
+    // Give the blended normal length 1 while keeping its direction.
+    float length = sqrtf(x * x + y * y + z * z);
+    if (length > 0.0f) {
+        x /= length;
+        y /= length;
+        z /= length;
+    }
+
+    // Find the framebuffer pixel that launched this ray.
+    auto pixel = optixGetLaunchIndex();
+    auto pixelIndex = pixel.y * optixLaunchParams.width + pixel.x;
+
+    // Map the normal's [-1, 1] components to [0, 1] colors.
+    optixLaunchParams.frameBuffer[pixelIndex] = make_float4(
+        (x + 1.0f) * 0.5f,
+        (y + 1.0f) * 0.5f,
+        (z + 1.0f) * 0.5f,
+        1.0f
+    );
 }
 
 

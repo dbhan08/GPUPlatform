@@ -1,15 +1,12 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include "vertex.h"
 
 #include <cstdint>
 #include <vector>
 #include <string>
 
-struct Vertex {
-    float3 position;
-    float3 normal;
-};
 
 struct MeshData {
     std::vector<Vertex> vertices;

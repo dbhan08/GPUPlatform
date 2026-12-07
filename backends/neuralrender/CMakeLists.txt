@@ -23,6 +23,8 @@ function(compile_optix_ir SOURCE OUTPUT_NAME)
         DEPENDS
             "${SOURCE}"
             "${PROJECT_INCLUDE}/launchParams.h"
+            "${PROJECT_INCLUDE}/sbtData.h"
+            "${PROJECT_INCLUDE}/vertex.h"
 
         COMMENT "Compiling ${OUTPUT_NAME}.optixir"
         VERBATIM
