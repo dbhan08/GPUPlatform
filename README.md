@@ -1,8 +1,8 @@
 # GPUPlatform
 
-A GPU serving platform hosting two AI workloads with different latency, memory, and compute profiles:
+A portfolio of GPU runtimes, eventually shareable through one GPU serving platform:
 
-- **`backends/neuralrender/`** — CUDA/OptiX path tracer + neural denoise/reconstruction/super-res pipeline (real-time graphics under a frame budget)
+- **`backends/neuralrender/`** — custom OptiX/CUDA renderer evolving into a multi-camera physical-AI simulation and TensorRT perception runtime
 - **`backends/flashserve/`** — C++/CUDA LLM inference runtime (paged KV cache, continuous batching, CUDA Graphs)
 - **`platform/`** — API gateway, control plane, and GPU scheduler that eventually front both backends
 
@@ -10,13 +10,13 @@ The framing question this system exists to answer:
 
 > How should a GPU runtime schedule heterogeneous AI workloads with different latency, memory, and compute characteristics?
 
-The **full plan** — vision, all three components, phase-by-phase renderer roadmap, definition of done, technology stack — lives in [`PLATFORM.md`](./PLATFORM.md). Read that first.
+The original renderer Phases 1–20 and platform vision live in [`PLATFORM.md`](./PLATFORM.md). Post-renderer multi-camera simulation, TensorRT perception, batching and scheduling: [`docs/PHYSICAL_AI_ROADMAP.md`](./docs/PHYSICAL_AI_ROADMAP.md).
 
 ## Status
 
-**Currently building:** `backends/neuralrender/`, Phase 1 (toolchain + application skeleton).
+**Currently building:** the renderer foundation in `backends/neuralrender/` (Phases 1–20). C++/CUDA/OptiX, window, and camera source files already exist; verify build and milestone status before assuming completion.
 
-Nothing else is implemented yet. FlashServe and the platform layer are deliberately deferred until the renderer's definition of done is met (see `PLATFORM.md`).
+**Future product demo:** a robot moving through a warehouse, multiple time-stamped sensor feeds, pretrained OptiX denoising, batched TensorRT perception and a real-time GPU deadline/quality scheduler. This is planned, not implemented. FlashServe and the shared multi-backend platform remain separate.
 
 ## Target hardware
 
@@ -30,11 +30,10 @@ GPUPlatform/
 ├── README.md                # this file
 ├── .gitignore
 ├── docs/
-│   ├── architecture.md      # system diagrams (TBD)
-│   └── phases/              # per-phase engineering notes
+│   └── PHYSICAL_AI_ROADMAP.md # post-renderer phases 21–33
 ├── backends/
 │   ├── neuralrender/        # Project B — graphics backend  ← current focus
-│   │   └── README.md        # renderer-specific 20-phase plan
+│   │   └── README.md        # renderer overview and roadmap links
 │   └── flashserve/          # Project A — LLM backend       (later)
 │       └── README.md
 ├── platform/                # Project C — integration layer  (later)
@@ -60,7 +59,7 @@ Detected on this machine (2026-09-28):
 | MSVC     | —                              | **missing** |
 | OptiX    | —                              | **missing** |
 
-Environment install checklist lives in `backends/neuralrender/README.md` (that's the subproject that first needs it).
+The environment table above is a historical 2026-09-28 snapshot; verify toolchain availability in the current development shell.
 
 ## Working agreement
 
