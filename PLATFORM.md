@@ -86,68 +86,26 @@ This is the pure **AI inference systems / CUDA runtime** project.
 
 # Project B — NeuralRenderRT
 
-NeuralRenderRT is a separate project focused on **AI + graphics + CUDA**.
+**Rescoped product:** a GPU-native multi-camera **physical-AI visual simulation and perception runtime**, built upon the existing C++/CUDA/OptiX renderer.
 
-The goal is to build a real-time neural graphics system where traditional GPU rendering produces a low-cost noisy image, and AI models reconstruct a high-quality frame.
-
-Conceptually:
+An external world/robot trajectory drives time-stamped camera viewpoints in a warehouse simulation. The renderer produces low-SPP RGB plus geometry buffers; the **pretrained OptiX AI Denoiser** reconstructs RGB; a separate **pretrained perception model deployed via TensorRT** performs object detection/segmentation. A GPU scheduler coordinates multiple camera streams, cross-camera deadline-aware continuous inference batching, GPU memory residency, and adaptive rendering quality.
 
 ```text
-3D scene
-   ↓
-CUDA / OptiX renderer
-   ↓
-low-sample noisy frame
-   ↓
-G-buffer features
-   ↓
-neural denoiser
-   ↓
-temporal reconstruction
-   ↓
-neural super-resolution
-   ↓
-high-quality real-time frame
+scene + camera/robot motion (glTF/GLB initially, OpenUSD optional later)
+  → multi-camera frame requests + sensor deadlines
+  → custom OptiX/CUDA rendering + depth/normals/IDs/motion
+  → pretrained OptiX denoising + temporal reconstruction
+  → TensorRT pretrained perception, dynamically batched across cameras
+  → time-stamped RGB/depth/perception predictions and live telemetry
 ```
 
-The project is intentionally not just a path tracer and not just an image model.
+**GPU competencies retained:** C++/CUDA kernels, OptiX ray tracing, TensorRT, FP16, GPU memory lifetimes/VRAM budgeting, CUDA streams/events, CUDA Graphs when beneficial, Nsight Systems/Compute, asynchronous GPU execution, model request batching, and quality/deadline-aware scheduling.
 
-It should sit at the intersection of:
+No neural model training from scratch. The OptiX AI Denoiser does **not** use TensorRT; TensorRT runs a separate pretrained perception model (or optional compatible external reconstruction/SR model). FlashServe remains a separate LLM serving project with its own paged KV cache and token-level continuous batching.
 
-- graphics
-- AI inference
-- CUDA
-- real-time systems
-- neural rendering
-- GPU performance engineering
+**Performance targets:** initially 2–4 camera streams at 30/60 Hz if measured feasible on the RTX 5080; latency/quality/deadline-miss metrics for the entire sensor-to-perception path. A separate interactive **120 FPS / 8.33 ms** viewer mode is an aspirational stretch goal rather than a blanket guarantee.
 
-The target machine is an NVIDIA RTX 5080.
-
-The eventual NeuralRenderRT system should include:
-
-- OptiX/CUDA path tracing
-- low-sample rendering
-- high-sample reference rendering
-- G-buffer outputs
-- neural denoising
-- TensorRT inference
-- temporal reconstruction
-- neural upscaling
-- custom CUDA pre/post-processing
-- CUDA Graphs
-- CUDA streams
-- async execution
-- frame-time-aware scheduling
-- profiling with Nsight
-
-The eventual performance target is real-time rendering under a strict frame budget, for example:
-
-```text
-60 FPS  = 16.67 ms/frame
-120 FPS = 8.33 ms/frame
-```
-
-The renderer should ultimately become one kind of **AI inference workload**, not a standalone graphics-only project.
+The existing renderer **Phases 1–20 stay intact**. See [the post-renderer roadmap](./docs/PHYSICAL_AI_ROADMAP.md) for new **Phases 21–33**, system interfaces, implementation gates, and warehouse demo criteria.
 
 ---
 
@@ -264,7 +222,7 @@ Do not implement temporal reconstruction yet.
 
 Do not implement super-resolution yet.
 
-Right now the goal is to build the graphics foundation that will later generate training and inference inputs for the AI system.
+Right now the goal is to build the graphics foundation for pretrained reconstruction and perception. The multi-camera physical-AI product and future phases are detailed in [the post-renderer roadmap](./docs/PHYSICAL_AI_ROADMAP.md).
 
 ---
 
@@ -298,7 +256,7 @@ and:
 
 for clean reference targets.
 
-The future AI denoiser will learn approximately:
+The **pretrained** AI denoiser will consume approximately:
 
 ```text
 noisy RGB
@@ -311,7 +269,7 @@ neural model
 clean RGB
 ```
 
-So all current renderer decisions should preserve that future use case.
+These buffers serve inference and image-quality evaluation, not training. Later sensor integration adds camera timestamps, motion vectors, and object IDs.
 
 ---
 
@@ -595,7 +553,7 @@ Support:
 
 SPP.
 
-This becomes the training target.
+This becomes the high-quality evaluation reference.
 
 ---
 
@@ -635,7 +593,7 @@ Prefer SoA-style layout unless profiling later suggests otherwise.
 
 ---
 
-## Phase 17 — Dataset Export
+## Phase 17 — Evaluation Capture / Dataset Export
 
 Add offline capture mode.
 
@@ -752,7 +710,7 @@ The renderer component is finished when it can:
 - output depth
 - output albedo
 - progressively accumulate
-- generate aligned AI training datasets
+- generate aligned image-quality evaluation captures
 - produce baseline benchmarks
 - show profiling evidence
 
@@ -762,57 +720,15 @@ At that point, stop extending the graphics engine temporarily.
 
 # What Happens After the Renderer
 
-The next NeuralRenderRT stage will be AI.
+Continue with [Physical-AI Visual Simulation Runtime — Phases 21–33](./docs/PHYSICAL_AI_ROADMAP.md).
 
-## Neural denoiser
+The final application is a warehouse/robotics visual simulation with multiple cameras, pretrained neural denoising, temporal reconstruction, a **separate** TensorRT perception backend, deadline-aware cross-camera dynamic inference batching, GPU memory pools, CUDA streams/Graphs, Nsight-based profiling, and adaptive quality/deadline scheduling. Optional super-resolution supports visualization and OpenUSD/Isaac Sim bridging is a later integration.
 
-Inputs:
+High-SPP references are for evaluation, not model training. No custom PyTorch U-Net training phase is planned.
 
-```text
-noisy RGB
-normal
-depth
-albedo
-```
+Main systems question:
 
-Target:
-
-```text
-high-SPP reference RGB
-```
-
-Initial model:
-
-- small CNN or U-Net
-- PyTorch training
-
-Then deployment:
-
-```text
-PyTorch
-   ↓
-ONNX
-   ↓
-TensorRT
-   ↓
-real-time inference
-```
-
-Later optimization:
-
-- FP16
-- possibly FP8
-- custom CUDA preprocessing
-- custom CUDA postprocessing
-- CUDA Graphs
-- neural super-resolution
-- temporal reconstruction
-- graphics/inference overlap
-- adaptive quality scheduler
-
-The final project should eventually answer:
-
-> Can a cheap low-sample GPU render plus neural inference produce a high-quality frame under a strict real-time frame budget?
+> How should a GPU runtime allocate rendering, reconstruction, and perception inference across multiple cameras while maximizing useful image quality and meeting strict sensor deadlines?
 
 ---
 
@@ -852,10 +768,6 @@ The code should remain understandable enough that I can explain the architecture
 
 # Immediate Task
 
-Start with **NeuralRenderRT Phase 1 only**.
+Continue the **next unfinished renderer milestone (Phases 1–20)** in the existing C++/CUDA/OptiX codebase. Inspect the current implementation/build before claiming any phase complete. Do not jump to TensorRT, multi-camera scheduling, or simulation integration until the graphics foundation works.
 
-The machine has an NVIDIA RTX 5080.
-
-Before implementing Phase 1, determine the current CUDA, OptiX, compiler, CMake, and OS environment.
-
-Do not implement Phase 2 until Phase 1 works.
+When the renderer definition of done is met, start Phase 21 of [the post-renderer roadmap](./docs/PHYSICAL_AI_ROADMAP.md).
