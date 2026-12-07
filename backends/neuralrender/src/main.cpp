@@ -3,23 +3,29 @@
 #include "Window.h"
 #include "Renderer.h"
 #include "camera.h"
+#include "mesh.h"
 
 
+
+#include <iostream>
 #include <vector>
 
 
-int main() {
+
+int main(int argc, char* argv[]) {
+    if (argc != 2) {
+        std::cerr << "Usage: neuralrender <path-to-model.obj>\n";
+        return 1;
+    }
+
+    MeshData mesh = loadObj(argv[1]);
+
     CudaContext cuda;
     OptixContext optix(cuda.context());
     Window window(1280, 720, "NeuralRender");
 
-    const float3 triangle[] = {
-        make_float3(-0.5f, -0.5f, -2.0f),
-        make_float3( 0.5f, -0.5f, -2.0f),
-        make_float3( 0.0f,  0.5f, -2.0f)
-    };
+    Renderer renderer(optix.context(), 1280, 720, mesh);
 
-    Renderer renderer(optix.context(), 1280, 720, triangle, 3);
     Camera camera(
         make_float3(0.0f, 0.0f, 0.0f),
         -90.0f,           // yaw: look down -Z
@@ -65,7 +71,7 @@ int main() {
             1280,
             720
         );
-       
+        
     }
 
     return 0;

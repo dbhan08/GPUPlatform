@@ -1,27 +1,49 @@
 #include "Renderer.h"
 #include "errorCheck.h"
+#include "sbtData.h"
 #include <iostream>
 #include <fstream>
 #include <vector>
 #include <cstdlib>
+#include <climits>
 
 
 
 struct __align__(OPTIX_SBT_RECORD_ALIGNMENT) SbtRecord {
     char header[OPTIX_SBT_RECORD_HEADER_SIZE];
 };
+
+struct __align__(OPTIX_SBT_RECORD_ALIGNMENT) HitgroupRecord {
+    char header[OPTIX_SBT_RECORD_HEADER_SIZE];
+    HitgroupData data;
+};
 Renderer::Renderer(
     OptixDeviceContext optixContext,
     unsigned int width,
     unsigned int height,
-    const float3* vertices,
-    unsigned int numVertices
+    const MeshData& mesh
 ) {
     optixContext_ = optixContext;
     width_        = width;
     height_       = height;
-    vertices_     = vertices;
-    numVertices_  = numVertices;
+    
+    numVertices_ = mesh.vertices.size();
+    numIndices_ = mesh.indices.size();
+
+
+    if (numVertices_ == 0 || numIndices_ == 0 || numIndices_ % 3 != 0) {
+        std::cerr << "Mesh must contain vertices and complete triangles\n";
+        std::exit(1);
+    }
+
+    std::size_t vertexBytes = numVertices_ * sizeof(Vertex);
+    std::size_t indexBytes = numIndices_ * sizeof(std::uint32_t);
+
+    CU_CHECK(cuMemAlloc(&d_vertices_, vertexBytes));
+    CU_CHECK(cuMemcpyHtoD(d_vertices_, mesh.vertices.data(), vertexBytes));
+
+    CU_CHECK(cuMemAlloc(&d_indices_, indexBytes));
+    CU_CHECK(cuMemcpyHtoD(d_indices_, mesh.indices.data(), indexBytes));
 
     allocateBuffers();
     buildAccel();
@@ -71,6 +93,7 @@ Renderer::~Renderer() {
     if (d_vertices_) CU_CHECK(cuMemFree(d_vertices_));
     if (d_gasOutput_) CU_CHECK(cuMemFree(d_gasOutput_));
     if (d_hitgroupRecord_) CU_CHECK(cuMemFree(d_hitgroupRecord_));
+    if (d_indices_) CU_CHECK(cuMemFree(d_indices_));
 
     if (pipeline_)            OPTIX_CHECK(optixPipelineDestroy(pipeline_));
     if (raygenProgramGroup_)  OPTIX_CHECK(optixProgramGroupDestroy(raygenProgramGroup_));
@@ -96,14 +119,13 @@ void Renderer::allocateBuffers() {
 }
 
 void Renderer::buildAccel() {
-    const size_t verticesSize = numVertices_ * sizeof(float3);
 
-    CU_CHECK(cuMemAlloc(&d_vertices_, verticesSize));
-    CU_CHECK(cuMemcpyHtoD(
-        d_vertices_,
-        vertices_,
-        verticesSize
-    ));
+    std::size_t triangleCount = numIndices_ / 3;
+
+    if (numVertices_ > UINT_MAX || triangleCount > UINT_MAX) {
+        std::cerr << "Mesh counts are too large for OptiX\n";
+        std::exit(1);
+    }
 
     unsigned int triangleFlags[] = {
         OPTIX_GEOMETRY_FLAG_NONE
@@ -113,11 +135,15 @@ void Renderer::buildAccel() {
     buildInput.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
 
     buildInput.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
-    buildInput.triangleArray.vertexStrideInBytes = sizeof(float3);
-    buildInput.triangleArray.numVertices = numVertices_;
+    buildInput.triangleArray.vertexStrideInBytes = sizeof(Vertex);
+    buildInput.triangleArray.numVertices = unsigned(numVertices_);
     buildInput.triangleArray.vertexBuffers = &d_vertices_;
     buildInput.triangleArray.flags = triangleFlags;
     buildInput.triangleArray.numSbtRecords = 1;
+    buildInput.triangleArray.indexBuffer = d_indices_;
+    buildInput.triangleArray.numIndexTriplets = unsigned(triangleCount);
+    buildInput.triangleArray.indexFormat = OPTIX_INDICES_FORMAT_UNSIGNED_INT3;
+    buildInput.triangleArray.indexStrideInBytes = 0;
 
     OptixAccelBuildOptions accelOptions = {};
     accelOptions.buildFlags = OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
@@ -301,25 +327,28 @@ void Renderer::createPipeline() {
 void Renderer::createSBT() {
     SbtRecord raygenRecord = {};
     SbtRecord missRecord   = {};
-    SbtRecord hitgroupRecord = {};
+    HitgroupRecord hitgroupRecord = {};
 
     OPTIX_CHECK(optixSbtRecordPackHeader(raygenProgramGroup_, &raygenRecord));
     OPTIX_CHECK(optixSbtRecordPackHeader(missProgramGroup_, &missRecord));
     OPTIX_CHECK(optixSbtRecordPackHeader(hitgroupProgramGroup_, &hitgroupRecord));
 
+    hitgroupRecord.data.vertices = d_vertices_;
+    hitgroupRecord.data.indices = d_indices_;
+
 
     CU_CHECK(cuMemAlloc(&d_raygenRecord_, sizeof(SbtRecord)));
     CU_CHECK(cuMemAlloc(&d_missRecord_, sizeof(SbtRecord)));
-    CU_CHECK(cuMemAlloc(&d_hitgroupRecord_, sizeof(SbtRecord)));
+    CU_CHECK(cuMemAlloc(&d_hitgroupRecord_, sizeof(HitgroupRecord)));
 
     CU_CHECK(cuMemcpyHtoD(d_raygenRecord_, &raygenRecord, sizeof(SbtRecord)));
     CU_CHECK(cuMemcpyHtoD(d_missRecord_, &missRecord, sizeof(SbtRecord)));
-    CU_CHECK(cuMemcpyHtoD(d_hitgroupRecord_, &hitgroupRecord, sizeof(SbtRecord)));
+    CU_CHECK(cuMemcpyHtoD(d_hitgroupRecord_,&hitgroupRecord,sizeof(HitgroupRecord)));
 
     sbt_.raygenRecord = d_raygenRecord_;
 
     sbt_.hitgroupRecordBase = d_hitgroupRecord_;
-    sbt_.hitgroupRecordStrideInBytes = sizeof(SbtRecord);
+    sbt_.hitgroupRecordStrideInBytes = sizeof(HitgroupRecord);
     sbt_.hitgroupRecordCount = 1;
 
     sbt_.missRecordBase = d_missRecord_;

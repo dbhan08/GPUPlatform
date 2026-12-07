@@ -5,8 +5,9 @@
 
 #include <vector>
 
-
+#include "mesh.h"
 #include "cameraBasis.h"
+#include <cstddef>
 #include "launchParams.h"
 
 
@@ -17,8 +18,7 @@ public:
         OptixDeviceContext optixContext,
         unsigned int width,
         unsigned int height,
-        const float3* vertices,
-        unsigned int numVertices
+        const MeshData& mesh
     );
 
     ~Renderer();
@@ -40,6 +40,9 @@ private:
     void createPipeline();
     void createSBT();
     void allocateBuffers();
+
+
+    CUdeviceptr d_indices_ = 0;
    
 
 
@@ -74,6 +77,7 @@ private:
     unsigned int width_ = 0;
     unsigned int height_ = 0;
 
-    const float3* vertices_ = nullptr;
-    unsigned int numVertices_ = 0;
+   
+    std::size_t numVertices_ = 0;
+    std::size_t numIndices_ = 0;
 };

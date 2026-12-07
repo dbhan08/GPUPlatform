@@ -54,6 +54,14 @@ set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(glfw)
 
+FetchContent_Declare(
+    tinyobjloader
+    GIT_REPOSITORY https://github.com/tinyobjloader/tinyobjloader.git
+    GIT_TAG v2.0.0rc13
+)
+
+FetchContent_MakeAvailable(tinyobjloader)
+
 add_library(glad_gl_core_46 STATIC
     third_party/glad/src/gl.c
 )
@@ -69,6 +77,7 @@ add_executable(neuralrender
     src/optixContext.cpp
     src/Window.cpp
     src/Renderer.cpp
+    src/mesh.cpp
 )
 
 set(OPTIX_INCLUDE
@@ -107,4 +116,5 @@ target_link_libraries(neuralrender PRIVATE
     CUDA::cudart
     glfw
     glad_gl_core_46
+    tinyobjloader
 )
