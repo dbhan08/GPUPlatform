@@ -30,10 +30,11 @@ int main(int argc, char* argv[]) {
         make_float3(0.0f, 0.0f, 0.0f),
         -90.0f,           // yaw: look down -Z
         0.0f,             // pitch
-        60.0f,            // fov degrees
-        1280.0f / 720.0f // aspect
+        60.0f             // fov degrees; raygen takes aspect from launch width/height
     );
     const float mouseSensitivity = 0.1f;
+    bool showNormals = false;
+    bool nWasDown = false;
 
 
     std::vector<float4> pixels;
@@ -55,6 +56,15 @@ int main(int argc, char* argv[]) {
         if (window.keyDown(Window::Key::LShift)) up -= 1.0f;
 
         camera.move(fwd, right, up, dt);
+
+        // Toggle on press, not every frame the key is held.
+        bool nDown = window.keyDown(Window::Key::N);
+        if (nDown && !nWasDown) {
+            showNormals = !showNormals;
+            renderer.setShowNormals(showNormals);
+        }
+        nWasDown = nDown;
+
         double mdx, mdy;
         window.getMouseDelta(mdx, mdy);
 

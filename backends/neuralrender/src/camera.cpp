@@ -2,8 +2,8 @@
 
 #include <cmath>
 
-Camera::Camera(float3 pos, float y, float p, float fov, float a)
-    : position(pos), yaw(y), pitch(p), fov_degrees(fov), aspect(a),
+Camera::Camera(float3 pos, float y, float p, float fov)
+    : position(pos), yaw(y), pitch(p), fov_degrees(fov),
       world_up(make_float3(0.0f, 1.0f, 0.0f)) {}
 
 CameraBasis Camera::computeBasis() const {

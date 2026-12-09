@@ -6,7 +6,7 @@
 
 class Camera {
 public:
-    Camera(float3 pos, float y, float p, float fov, float a);
+    Camera(float3 pos, float y, float p, float fov);
 
     ~Camera() = default;
 
@@ -18,7 +18,6 @@ public:
     float yaw;
     float pitch;
     float fov_degrees;
-    float aspect;
     float3 world_up;
 
 private:

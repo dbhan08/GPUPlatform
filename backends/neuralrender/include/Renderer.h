@@ -28,17 +28,19 @@ public:
     
 
     void updateCamera(const CameraBasis& basis);
+    void setShowNormals(bool show);
     void render();
     void downloadFramebuffer(std::vector<float4>& pixels);
 
     CUdeviceptr framebuffer() const { return d_framebuffer_; }
+    
 
 private:
     void createModule();
-    void buildAccel();
+    void buildAccel(const MeshData& mesh);
     void createProgramGroups();
     void createPipeline();
-    void createSBT();
+    void createSBT(const MeshData& mesh);
     void allocateBuffers();
 
 
@@ -52,7 +54,10 @@ private:
     OptixPipelineCompileOptions pipelineCompileOptions_ = {};
 
     OptixProgramGroup raygenProgramGroup_ = nullptr;
+    OptixProgramGroup hitgroupProgramGroup_ = nullptr;
+    OptixProgramGroup shadowHitgroupProgramGroup_ = nullptr;
     OptixProgramGroup missProgramGroup_ = nullptr;
+    OptixProgramGroup shadowMissProgramGroup_ = nullptr;
 
     OptixPipeline pipeline_ = nullptr;
 
@@ -62,7 +67,8 @@ private:
     CUdeviceptr d_gasOutput_ = 0;
 
     OptixTraversableHandle gasHandle_ = 0;
-    OptixProgramGroup hitgroupProgramGroup_ = nullptr;
+
+    
 
     CUdeviceptr d_hitgroupRecord_ = 0;
 
@@ -70,6 +76,8 @@ private:
 
     CUdeviceptr d_launchParams_ = 0;
     CUdeviceptr d_framebuffer_ = 0;
+    CUdeviceptr d_normalBuffer_ = 0;
+    CUdeviceptr d_albedoBuffer_ = 0;
 
     CUdeviceptr d_raygenRecord_ = 0;
     CUdeviceptr d_missRecord_ = 0;

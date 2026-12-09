@@ -46,11 +46,14 @@ Renderer::Renderer(
     CU_CHECK(cuMemcpyHtoD(d_indices_, mesh.indices.data(), indexBytes));
 
     allocateBuffers();
-    buildAccel();
+    launchParams_.light_direction = make_float3(0.0f, 0.6f, 0.8f);
+    launchParams_.light_color = make_float3(0.85f, 0.85f, 0.85f);
+    launchParams_.ambient = make_float3(0.12f, 0.12f, 0.12f);
+    buildAccel(mesh);
     createModule();
     createProgramGroups();
     createPipeline();
-    createSBT();
+    createSBT(mesh);
 }
 
 std::vector<char> load_optix_ir_module() {
@@ -87,6 +90,8 @@ std::vector<char> load_optix_ir_module() {
 
 Renderer::~Renderer() {
     if (d_framebuffer_)   CU_CHECK(cuMemFree(d_framebuffer_));
+    if (d_normalBuffer_) CU_CHECK(cuMemFree(d_normalBuffer_));
+    if (d_albedoBuffer_) CU_CHECK(cuMemFree(d_albedoBuffer_));
     if (d_launchParams_)  CU_CHECK(cuMemFree(d_launchParams_));
     if (d_raygenRecord_)  CU_CHECK(cuMemFree(d_raygenRecord_));
     if (d_missRecord_)    CU_CHECK(cuMemFree(d_missRecord_));
@@ -94,12 +99,15 @@ Renderer::~Renderer() {
     if (d_gasOutput_) CU_CHECK(cuMemFree(d_gasOutput_));
     if (d_hitgroupRecord_) CU_CHECK(cuMemFree(d_hitgroupRecord_));
     if (d_indices_) CU_CHECK(cuMemFree(d_indices_));
+    
 
     if (pipeline_)            OPTIX_CHECK(optixPipelineDestroy(pipeline_));
     if (raygenProgramGroup_)  OPTIX_CHECK(optixProgramGroupDestroy(raygenProgramGroup_));
     if (missProgramGroup_)    OPTIX_CHECK(optixProgramGroupDestroy(missProgramGroup_));
-    if (module_)              OPTIX_CHECK(optixModuleDestroy(module_));
+    if (shadowMissProgramGroup_) OPTIX_CHECK(optixProgramGroupDestroy(shadowMissProgramGroup_));
     if (hitgroupProgramGroup_) OPTIX_CHECK(optixProgramGroupDestroy(hitgroupProgramGroup_));
+    if (shadowHitgroupProgramGroup_) OPTIX_CHECK(optixProgramGroupDestroy(shadowHitgroupProgramGroup_));
+    if (module_)              OPTIX_CHECK(optixModuleDestroy(module_));
 }
 
 
@@ -111,14 +119,18 @@ void Renderer::allocateBuffers() {
 
     CU_CHECK(cuMemAlloc(&d_framebuffer_, framebufferSize));
     CU_CHECK(cuMemAlloc(&d_launchParams_, sizeof(LaunchParams)));
+    CU_CHECK(cuMemAlloc(&d_normalBuffer_, framebufferSize));
+    CU_CHECK(cuMemAlloc(&d_albedoBuffer_, framebufferSize));
     launchParams_.width = width_;
     launchParams_.height = height_;
     launchParams_.frameBuffer = reinterpret_cast<float4*>(d_framebuffer_);
     launchParams_.frameIndex = 0;
+    launchParams_.normalBuffer = (float4*)d_normalBuffer_;
+    launchParams_.albedoBuffer = reinterpret_cast<float4*>(d_albedoBuffer_);
 
 }
 
-void Renderer::buildAccel() {
+void Renderer::buildAccel(const MeshData& mesh) {
 
     std::size_t triangleCount = numIndices_ / 3;
 
@@ -127,9 +139,34 @@ void Renderer::buildAccel() {
         std::exit(1);
     }
 
-    unsigned int triangleFlags[] = {
-        OPTIX_GEOMETRY_FLAG_NONE
-    };
+    if (mesh.triangleSbtIndices.size() != triangleCount) {
+        std::cerr << "Mesh must have one SBT row index per triangle\n";
+        std::exit(1);
+    }
+
+    if (mesh.sbtMaterials.empty() ||
+        mesh.sbtMaterials.size() > UINT_MAX / RAY_TYPE_COUNT) {
+        std::cerr << "Mesh material row count is out of range\n";
+        std::exit(1);
+    }
+
+    for (std::uint32_t row : mesh.triangleSbtIndices) {
+        if (row >= mesh.sbtMaterials.size()) {
+            std::cerr << "Triangle SBT row index is out of range\n";
+            std::exit(1);
+        }
+    }
+
+    const auto rowCount = static_cast<unsigned int>(mesh.sbtMaterials.size());
+    const std::size_t offsetBytes =
+        mesh.triangleSbtIndices.size() * sizeof(std::uint32_t);
+
+    // Per-triangle SBT row; OptiX adds the ray-type offset from optixTrace().
+    CUdeviceptr d_sbtOffsets = 0;
+    CU_CHECK(cuMemAlloc(&d_sbtOffsets, offsetBytes));
+    CU_CHECK(cuMemcpyHtoD(d_sbtOffsets, mesh.triangleSbtIndices.data(), offsetBytes));
+
+    std::vector<unsigned int> triangleFlags(rowCount, OPTIX_GEOMETRY_FLAG_NONE);
 
     OptixBuildInput buildInput = {};
     buildInput.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
@@ -138,8 +175,11 @@ void Renderer::buildAccel() {
     buildInput.triangleArray.vertexStrideInBytes = sizeof(Vertex);
     buildInput.triangleArray.numVertices = unsigned(numVertices_);
     buildInput.triangleArray.vertexBuffers = &d_vertices_;
-    buildInput.triangleArray.flags = triangleFlags;
-    buildInput.triangleArray.numSbtRecords = 1;
+    buildInput.triangleArray.flags = triangleFlags.data();
+    buildInput.triangleArray.numSbtRecords = rowCount;
+    buildInput.triangleArray.sbtIndexOffsetBuffer = d_sbtOffsets;
+    buildInput.triangleArray.sbtIndexOffsetSizeInBytes = sizeof(std::uint32_t);
+    buildInput.triangleArray.sbtIndexOffsetStrideInBytes = sizeof(std::uint32_t);
     buildInput.triangleArray.indexBuffer = d_indices_;
     buildInput.triangleArray.numIndexTriplets = unsigned(triangleCount);
     buildInput.triangleArray.indexFormat = OPTIX_INDICES_FORMAT_UNSIGNED_INT3;
@@ -188,6 +228,7 @@ void Renderer::buildAccel() {
 
     CU_CHECK(cuStreamSynchronize(0));
     CU_CHECK(cuMemFree(d_temp));
+    CU_CHECK(cuMemFree(d_sbtOffsets));
 
     launchParams_.traversable = gasHandle_;
 }
@@ -197,7 +238,7 @@ void Renderer::createModule() {
     pipelineCompileOptions_ = {};
     pipelineCompileOptions_.usesMotionBlur                   = 0;
     pipelineCompileOptions_.traversableGraphFlags            = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_SINGLE_GAS;
-    pipelineCompileOptions_.numPayloadValues                 = 0;
+    pipelineCompileOptions_.numPayloadValues                 = 1;
     pipelineCompileOptions_.numAttributeValues               = 0;
     pipelineCompileOptions_.exceptionFlags                   = OPTIX_EXCEPTION_FLAG_NONE;
     pipelineCompileOptions_.pipelineLaunchParamsVariableName = "optixLaunchParams";
@@ -295,6 +336,50 @@ void Renderer::createProgramGroups() {
         std::cout << "Miss program group log:\n" << log << std::endl;
     }
 
+    OptixProgramGroupDesc shadowMissDesc = {};
+    shadowMissDesc.kind = OPTIX_PROGRAM_GROUP_KIND_MISS;
+    shadowMissDesc.miss.module = module_;
+    shadowMissDesc.miss.entryFunctionName = "__miss__shadow";
+
+    logSize = sizeof(log);
+
+    OPTIX_CHECK(optixProgramGroupCreate(
+        optixContext_,
+        &shadowMissDesc,
+        1,
+        &programGroupOptions,
+        log,
+        &logSize,
+        &shadowMissProgramGroup_
+    ));
+
+    if (logSize > 1) {
+        std::cout << "Shadow Miss program group log:\n" << log << std::endl;
+    }
+
+    OptixProgramGroupDesc shadowHitgroupDesc = {};
+    shadowHitgroupDesc.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+
+    logSize = sizeof(log);
+
+    OPTIX_CHECK(optixProgramGroupCreate(
+        optixContext_,
+        &shadowHitgroupDesc,
+        1,
+        &programGroupOptions,
+        log,
+        &logSize,
+        &shadowHitgroupProgramGroup_
+    ));
+
+    if (logSize > 1) {
+        std::cout << "Shadow hitgroup program group log:\n"
+                << log << std::endl;
+    }
+
+
+
+
 }
 
 
@@ -302,11 +387,13 @@ void Renderer::createPipeline() {
     OptixProgramGroup programGroups[] = {
         raygenProgramGroup_,
         hitgroupProgramGroup_,
-        missProgramGroup_
+        missProgramGroup_,
+        shadowMissProgramGroup_,
+        shadowHitgroupProgramGroup_
     };
 
     OptixPipelineLinkOptions linkOptions = {};
-    linkOptions.maxTraceDepth = 1;
+    linkOptions.maxTraceDepth = 2;
 
     char log[2048] = {};
     size_t logSize = sizeof(log);
@@ -316,7 +403,7 @@ void Renderer::createPipeline() {
         &pipelineCompileOptions_,
         &linkOptions,
         programGroups,
-        3,
+        5,
         log,
         &logSize,
         &pipeline_
@@ -324,41 +411,61 @@ void Renderer::createPipeline() {
 }
 
 
-void Renderer::createSBT() {
+void Renderer::createSBT(const MeshData& mesh) {
     SbtRecord raygenRecord = {};
-    SbtRecord missRecord   = {};
-    HitgroupRecord hitgroupRecord = {};
+    SbtRecord missRecords[RAY_TYPE_COUNT] = {};
+
+    // One [primary, shadow] pair per material row, in that order, so
+    // record = row * RAY_TYPE_COUNT + rayType matches the optixTrace() offset/stride.
+    std::vector<HitgroupRecord> hitgroupRecords(
+        mesh.sbtMaterials.size() * RAY_TYPE_COUNT
+    );
 
     OPTIX_CHECK(optixSbtRecordPackHeader(raygenProgramGroup_, &raygenRecord));
-    OPTIX_CHECK(optixSbtRecordPackHeader(missProgramGroup_, &missRecord));
-    OPTIX_CHECK(optixSbtRecordPackHeader(hitgroupProgramGroup_, &hitgroupRecord));
+    OPTIX_CHECK(optixSbtRecordPackHeader(missProgramGroup_, &missRecords[RAY_TYPE_PRIMARY]));
+    OPTIX_CHECK(optixSbtRecordPackHeader(shadowMissProgramGroup_, &missRecords[RAY_TYPE_SHADOW]));
 
-    hitgroupRecord.data.vertices = d_vertices_;
-    hitgroupRecord.data.indices = d_indices_;
+    for (std::size_t row = 0; row < mesh.sbtMaterials.size(); ++row) {
+        const std::size_t base = row * RAY_TYPE_COUNT;
+        auto& primary = hitgroupRecords[base + RAY_TYPE_PRIMARY];
+        auto& shadow  = hitgroupRecords[base + RAY_TYPE_SHADOW];
 
+        OPTIX_CHECK(optixSbtRecordPackHeader(hitgroupProgramGroup_, &primary));
+        OPTIX_CHECK(optixSbtRecordPackHeader(shadowHitgroupProgramGroup_, &shadow));
 
-    CU_CHECK(cuMemAlloc(&d_raygenRecord_, sizeof(SbtRecord)));
-    CU_CHECK(cuMemAlloc(&d_missRecord_, sizeof(SbtRecord)));
-    CU_CHECK(cuMemAlloc(&d_hitgroupRecord_, sizeof(HitgroupRecord)));
+        // Every row shares the one GAS's buffers; the row only picks the material.
+        primary.data.vertices = d_vertices_;
+        primary.data.indices = d_indices_;
+        primary.data.material = mesh.sbtMaterials[row];
+    }
 
-    CU_CHECK(cuMemcpyHtoD(d_raygenRecord_, &raygenRecord, sizeof(SbtRecord)));
-    CU_CHECK(cuMemcpyHtoD(d_missRecord_, &missRecord, sizeof(SbtRecord)));
-    CU_CHECK(cuMemcpyHtoD(d_hitgroupRecord_,&hitgroupRecord,sizeof(HitgroupRecord)));
+    const std::size_t hitgroupBytes = hitgroupRecords.size() * sizeof(HitgroupRecord);
+
+    CU_CHECK(cuMemAlloc(&d_raygenRecord_, sizeof(raygenRecord)));
+    CU_CHECK(cuMemAlloc(&d_missRecord_,sizeof(missRecords)));
+    CU_CHECK(cuMemAlloc(&d_hitgroupRecord_, hitgroupBytes));
+    CU_CHECK(cuMemcpyHtoD(d_raygenRecord_, &raygenRecord, sizeof(raygenRecord)));
+    CU_CHECK(cuMemcpyHtoD(d_missRecord_,missRecords,sizeof(missRecords)));
+    CU_CHECK(cuMemcpyHtoD(d_hitgroupRecord_, hitgroupRecords.data(), hitgroupBytes));
 
     sbt_.raygenRecord = d_raygenRecord_;
 
     sbt_.hitgroupRecordBase = d_hitgroupRecord_;
     sbt_.hitgroupRecordStrideInBytes = sizeof(HitgroupRecord);
-    sbt_.hitgroupRecordCount = 1;
+    sbt_.hitgroupRecordCount = static_cast<unsigned int>(hitgroupRecords.size());
 
     sbt_.missRecordBase = d_missRecord_;
     sbt_.missRecordStrideInBytes = sizeof(SbtRecord);
-    sbt_.missRecordCount = 1;
+    sbt_.missRecordCount = RAY_TYPE_COUNT;
 }
 
 
 void Renderer::updateCamera(const CameraBasis& basis) {
     launchParams_.camera = basis;
+}
+
+void Renderer::setShowNormals(bool show) {
+    launchParams_.showNormals = show ? 1u : 0u;
 }
 void Renderer::downloadFramebuffer(std::vector<float4>& pixels) {
     pixels.resize(static_cast<size_t>(width_) * height_);

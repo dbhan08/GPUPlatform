@@ -11,7 +11,7 @@ public:
     void pollEvents();
     void display(const float* pixels, int width, int height);
 
-    enum class Key { W, A, S, D, Space, LShift };
+    enum class Key { W, A, S, D, Space, LShift, N };
 
     bool keyDown(Key k) const;
     void getMouseDelta(double& dx, double& dy);

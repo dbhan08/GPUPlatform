@@ -57,6 +57,7 @@ bool Window::keyDown(Key k) const {
         case Key::D:      glfwKey = GLFW_KEY_D;          break;
         case Key::Space:  glfwKey = GLFW_KEY_SPACE;      break;
         case Key::LShift: glfwKey = GLFW_KEY_LEFT_SHIFT; break;
+        case Key::N:      glfwKey = GLFW_KEY_N;          break;
     }
 
     return glfwGetKey(window_, glfwKey) == GLFW_PRESS;
@@ -182,18 +183,42 @@ void Window::createDisplayResources() {
         }
     )";
 
+    char log[1024];
+    int success = 0;
+
     unsigned int vertexShader = glCreateShader(GL_VERTEX_SHADER);
     glShaderSource(vertexShader, 1, &vertexShaderSource, nullptr);
     glCompileShader(vertexShader);
+
+    glGetShaderiv(vertexShader, GL_COMPILE_STATUS, &success);
+    if (!success) {
+        glGetShaderInfoLog(vertexShader, sizeof(log), nullptr, log);
+        std::cerr << "OpenGL error: vertex shader compile failed\n" << log << std::endl;
+        std::exit(1);
+    }
 
     unsigned int fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(fragmentShader, 1, &fragmentShaderSource, nullptr);
     glCompileShader(fragmentShader);
 
+    glGetShaderiv(fragmentShader, GL_COMPILE_STATUS, &success);
+    if (!success) {
+        glGetShaderInfoLog(fragmentShader, sizeof(log), nullptr, log);
+        std::cerr << "OpenGL error: fragment shader compile failed\n" << log << std::endl;
+        std::exit(1);
+    }
+
     shaderProgram_ = glCreateProgram();
     glAttachShader(shaderProgram_, vertexShader);
     glAttachShader(shaderProgram_, fragmentShader);
     glLinkProgram(shaderProgram_);
+
+    glGetProgramiv(shaderProgram_, GL_LINK_STATUS, &success);
+    if (!success) {
+        glGetProgramInfoLog(shaderProgram_, sizeof(log), nullptr, log);
+        std::cerr << "OpenGL error: shader program link failed\n" << log << std::endl;
+        std::exit(1);
+    }
 
     glDeleteShader(vertexShader);
     glDeleteShader(fragmentShader);
