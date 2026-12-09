@@ -46,6 +46,10 @@ bool Window::shouldClose() const {
     return glfwWindowShouldClose(window_);
 }
 
+void Window::setTitle(const char* title) {
+    glfwSetWindowTitle(window_, title);
+}
+
 
 bool Window::keyDown(Key k) const {
     int glfwKey = 0;

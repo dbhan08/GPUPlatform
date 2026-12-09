@@ -9,6 +9,7 @@ public:
 
     bool shouldClose() const;
     void pollEvents();
+    void setTitle(const char* title);
     void display(const float* pixels, int width, int height);
 
     enum class Key { W, A, S, D, Space, LShift, N };

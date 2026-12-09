@@ -9,7 +9,7 @@
 
 #include <iostream>
 #include <vector>
-
+#include <array>
 
 
 int main(int argc, char* argv[]) {
@@ -22,9 +22,22 @@ int main(int argc, char* argv[]) {
 
     CudaContext cuda;
     OptixContext optix(cuda.context());
-    Window window(1280, 720, "NeuralRender");
+    struct View {
+        DisplayMode mode;
+        const char* title;
+    };
+
+    constexpr std::array<View, 3> views{{
+        {DisplayMode::Lit,     "NeuralRender - Lit"},
+        {DisplayMode::Normals, "NeuralRender - Normals"},
+        {DisplayMode::Depth,   "NeuralRender - Depth"}
+    }};
+
+    std::size_t viewIndex = 0;
+    Window window(1280, 720, views[viewIndex].title);
 
     Renderer renderer(optix.context(), 1280, 720, mesh);
+    renderer.setDisplayMode(views[viewIndex].mode);
 
     Camera camera(
         make_float3(0.0f, 0.0f, 0.0f),
@@ -33,7 +46,6 @@ int main(int argc, char* argv[]) {
         60.0f             // fov degrees; raygen takes aspect from launch width/height
     );
     const float mouseSensitivity = 0.1f;
-    bool showNormals = false;
     bool nWasDown = false;
 
 
@@ -58,10 +70,13 @@ int main(int argc, char* argv[]) {
         camera.move(fwd, right, up, dt);
 
         // Toggle on press, not every frame the key is held.
-        bool nDown = window.keyDown(Window::Key::N);
+        const bool nDown = window.keyDown(Window::Key::N);
         if (nDown && !nWasDown) {
-            showNormals = !showNormals;
-            renderer.setShowNormals(showNormals);
+            viewIndex = (viewIndex + 1) % views.size();
+            const View& view = views[viewIndex];
+
+            renderer.setDisplayMode(view.mode);
+            window.setTitle(view.title);
         }
         nWasDown = nDown;
 

@@ -28,9 +28,10 @@ public:
     
 
     void updateCamera(const CameraBasis& basis);
-    void setShowNormals(bool show);
+    void setDisplayMode(DisplayMode mode);
     void render();
     void downloadFramebuffer(std::vector<float4>& pixels);
+    void downloadDepthBuffer(std::vector<float>& depths);
 
     CUdeviceptr framebuffer() const { return d_framebuffer_; }
     
@@ -78,6 +79,7 @@ private:
     CUdeviceptr d_framebuffer_ = 0;
     CUdeviceptr d_normalBuffer_ = 0;
     CUdeviceptr d_albedoBuffer_ = 0;
+    CUdeviceptr d_depthBuffer_ = 0;
 
     CUdeviceptr d_raygenRecord_ = 0;
     CUdeviceptr d_missRecord_ = 0;

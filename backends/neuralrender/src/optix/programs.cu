@@ -118,9 +118,19 @@ extern "C" __global__ void __closesthit__() {
     const float3 albedo = data->material.albedo; 
     optixLaunchParams.albedoBuffer[pixelIndex] = make_float4(albedo.x, albedo.y, albedo.z, 1.0f);
     optixLaunchParams.normalBuffer[pixelIndex] = make_float4(x, y, z, 1.0f);
+    optixLaunchParams.depthBuffer[pixelIndex] = hitT;
+
+    if (optixLaunchParams.displayMode == DisplayMode::Depth) {
+        constexpr float nearDepth = 1.0f;
+        constexpr float farDepth = 9.0f;
+
+        const float gray = __saturatef((farDepth - hitT) / (farDepth - nearDepth));
+        optixLaunchParams.frameBuffer[pixelIndex] = make_float4(gray, gray, gray, 1.0f);
+        return;
+    }
 
     // Debug view: map the normal's [-1, 1] components to [0, 1] colors.
-    if (optixLaunchParams.showNormals) {
+    if (optixLaunchParams.displayMode == DisplayMode::Normals) {
         optixLaunchParams.frameBuffer[pixelIndex] = make_float4(
             (x + 1.0f) * 0.5f,
             (y + 1.0f) * 0.5f,
@@ -202,12 +212,18 @@ extern "C" __global__ void __miss__radiance()
     );
 
     const unsigned int pixelIndex = launch_idx.y * optixLaunchParams.width + launch_idx.x;
-   
-   
+
     optixLaunchParams.normalBuffer[pixelIndex] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    optixLaunchParams.frameBuffer[pixelIndex] = make_float4(color.x, color.y, color.z, 1.0f);
     optixLaunchParams.albedoBuffer[pixelIndex] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-   
+    // 0 = no hit. A real hit can't be this close because primary rays start at tmin = 0.001.
+    optixLaunchParams.depthBuffer[pixelIndex] = 0.0f;
+
+    // The depth view shows misses as black instead of sky.
+    if (optixLaunchParams.displayMode == DisplayMode::Depth) {
+        optixLaunchParams.frameBuffer[pixelIndex] = make_float4(0.0f, 0.0f, 0.0f, 1.0f);
+    } else {
+        optixLaunchParams.frameBuffer[pixelIndex] = make_float4(color.x, color.y, color.z, 1.0f);
+    }
 }
 
 extern "C" __global__ void __miss__shadow() {

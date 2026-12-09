@@ -9,6 +9,12 @@ enum RayType {
     RAY_TYPE_COUNT   = 2
 };
 
+enum class DisplayMode : unsigned int {
+    Lit = 0,
+    Normals,
+    Depth
+};
+
 struct LaunchParams {
     unsigned int frameIndex;
     unsigned int width;
@@ -21,6 +27,7 @@ struct LaunchParams {
     float3 ambient;         // Small RGB contribution for surfaces in shade
     float4* normalBuffer;
     float4* albedoBuffer;
-    unsigned int showNormals; // 1 = write normal * 0.5 + 0.5 instead of lit color
+    float* depthBuffer;
+    DisplayMode displayMode;
 
 };

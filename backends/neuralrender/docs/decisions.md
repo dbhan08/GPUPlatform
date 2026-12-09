@@ -77,3 +77,21 @@ Format template:
 **Why.** Same principle: no need to seed Phase 4 vocabulary into Phase 2 code. When G-buffer channels land, rename and introduce siblings together in one phase-coherent commit.
 
 **Revisit when.** G-buffer phase (Phase 4-ish per the renderer roadmap). Rename + add siblings in that phase's first commit.
+
+---
+
+## 2026-12-08 — Phase 8 — Depth is radial distance; misses store `0`
+
+**Context.** Phase 8 stores `depth = distance(camera, hit_position)` in a separate `float` buffer. Two choices: which distance to store, and what to write when a primary ray misses.
+
+**Options.**
+- Distance: radial (`hitT`, since raygen normalizes the ray direction) vs. planar view-space depth (`hitT * dot(dir, forward)`).
+- Miss value: `0`, `-1`, a large far value, or `+inf`.
+
+**Chosen.** Radial distance, written as `depthBuffer[pixel] = hitT` in closest-hit. Misses write `0`.
+
+**Why.** The roadmap specifies distance, and `hitT` is exactly that because the primary ray direction is unit length, so no extra math is needed. `0` cannot collide with a real hit because primary rays use `tmin = 0.001`, and it keeps the buffer finite, so later math and display mappings need no `inf` checks. Depth is written before the Normals/Depth early returns, so it's filled in every display mode. Shadow rays have closest-hit disabled and never touch it.
+
+**Verified.** Read back the depth buffer for a 6 × 4 quad at `z = -5`, camera at the origin looking down -Z, 60° vertical FOV, 1280 × 720. Each probe matches the hand-computed `5 * sqrt(1 + (u·aspect·tan30°)² + (v·tan30°)²)`: pixel (640,360) = 5.000, (320,180) = 5.79962, (960,540) = 5.80516. Pixel (0,0) falls outside the quad and reads 0.
+
+**Revisit when.** Phase 17 dataset export. Conventional depth EXRs and denoiser inputs often treat `0` as "at the camera" and use `+inf` or a far value for "no hit". Decide then whether to remap `0` at export time or change the miss value in the shader.

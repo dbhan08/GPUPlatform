@@ -92,6 +92,7 @@ Renderer::~Renderer() {
     if (d_framebuffer_)   CU_CHECK(cuMemFree(d_framebuffer_));
     if (d_normalBuffer_) CU_CHECK(cuMemFree(d_normalBuffer_));
     if (d_albedoBuffer_) CU_CHECK(cuMemFree(d_albedoBuffer_));
+    if (d_depthBuffer_) CU_CHECK(cuMemFree(d_depthBuffer_));
     if (d_launchParams_)  CU_CHECK(cuMemFree(d_launchParams_));
     if (d_raygenRecord_)  CU_CHECK(cuMemFree(d_raygenRecord_));
     if (d_missRecord_)    CU_CHECK(cuMemFree(d_missRecord_));
@@ -112,21 +113,22 @@ Renderer::~Renderer() {
 
 
 void Renderer::allocateBuffers() {
-    const size_t framebufferSize =
-        static_cast<size_t>(width_) *
-        static_cast<size_t>(height_) *
-        sizeof(float4);
+    const size_t framebufferSize = static_cast<size_t>(width_) * static_cast<size_t>(height_) * sizeof(float4);
+    const size_t depthBytes = static_cast<size_t>(width_) * height_ * sizeof(float);
 
     CU_CHECK(cuMemAlloc(&d_framebuffer_, framebufferSize));
     CU_CHECK(cuMemAlloc(&d_launchParams_, sizeof(LaunchParams)));
     CU_CHECK(cuMemAlloc(&d_normalBuffer_, framebufferSize));
     CU_CHECK(cuMemAlloc(&d_albedoBuffer_, framebufferSize));
+    CU_CHECK(cuMemAlloc(&d_depthBuffer_, depthBytes));
     launchParams_.width = width_;
     launchParams_.height = height_;
-    launchParams_.frameBuffer = reinterpret_cast<float4*>(d_framebuffer_);
     launchParams_.frameIndex = 0;
     launchParams_.normalBuffer = (float4*)d_normalBuffer_;
     launchParams_.albedoBuffer = reinterpret_cast<float4*>(d_albedoBuffer_);
+    launchParams_.depthBuffer = reinterpret_cast<float*>(d_depthBuffer_);
+    launchParams_.frameBuffer = reinterpret_cast<float4*>(d_framebuffer_);
+
 
 }
 
@@ -464,39 +466,25 @@ void Renderer::updateCamera(const CameraBasis& basis) {
     launchParams_.camera = basis;
 }
 
-void Renderer::setShowNormals(bool show) {
-    launchParams_.showNormals = show ? 1u : 0u;
+void Renderer::setDisplayMode(DisplayMode mode) {
+    launchParams_.displayMode = mode;
 }
 void Renderer::downloadFramebuffer(std::vector<float4>& pixels) {
     pixels.resize(static_cast<size_t>(width_) * height_);
+    CU_CHECK(cuMemcpyDtoH(pixels.data(),d_framebuffer_, pixels.size() * sizeof(float4)));
+}
 
-    CU_CHECK(cuMemcpyDtoH(
-        pixels.data(),
-        d_framebuffer_,
-        pixels.size() * sizeof(float4)
-    ));
+void Renderer::downloadDepthBuffer(std::vector<float>& depths) {
+    const size_t pixelCount = static_cast<size_t>(width_) * height_;
+    depths.resize(pixelCount);
+
+    CU_CHECK(cuMemcpyDtoH(depths.data(), d_depthBuffer_, pixelCount * sizeof(float)));
 }
 
 
 void Renderer::render() {
-    CU_CHECK(cuMemcpyHtoD(
-        d_launchParams_,
-        &launchParams_,
-        sizeof(LaunchParams)
-    ));
-
-    OPTIX_CHECK(optixLaunch(
-        pipeline_,
-        0,
-        d_launchParams_,
-        sizeof(LaunchParams),
-        &sbt_,
-        width_,
-        height_,
-        1
-    ));
-
+    CU_CHECK(cuMemcpyHtoD(d_launchParams_, &launchParams_, sizeof(LaunchParams)));
+    OPTIX_CHECK(optixLaunch(pipeline_,0, d_launchParams_, sizeof(LaunchParams), &sbt_,width_,height_, 1));
     CU_CHECK(cuCtxSynchronize());
-
     ++launchParams_.frameIndex;
 }
