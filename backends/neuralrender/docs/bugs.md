@@ -63,3 +63,20 @@ Format template:
 **Checked so far.** A test OBJ with object `Left` (Red) and object `Right` (one Green face, one Red face) loads with 3 material rows. GAS, pipeline, and SBT setup complete without OptiX errors, and the render loop ran for 5 s. An OBJ referencing a missing `.mtl` prints the tinyobj warning and loads with 1 default row. On-screen colors and the albedo-buffer readback above are still unchecked. Move to `verified` once they are.
 
 **Verified (2026-12-08).** Rendered the two-shape test OBJ on an RTX 5080: two red triangles and one green triangle appear in one launch. The red faces come from separate shapes, so each one uses its own SBT row. The Green face shares shape `Right` with a Red face and still renders in its own color, which confirms the per-(shape, material) rows. Checked visually only; the albedo-buffer pixel readback from the plan above was not done.
+
+## 2026-12-08 — Back faces are lit as if they were front faces — status: verified
+
+**Symptom.** Found in code review, not yet seen on screen. When the camera sees the back of a triangle, the Lambert term and the shadow ray both act on the front side. The back of a single-sided quad lights up whenever its front faces the light.
+
+**Repro.** Render a single-sided quad with the directional light `(0, 0.6, 0.8)` on its front side, then move the camera behind it. Expected: ambient only. Before the fix: full direct light. Closed meshes such as Suzanne never show the bug, because rays only reach front faces.
+
+**Root cause.** The closest-hit shader flipped `Ng` to agree with the interpolated vertex normal, but nothing flipped either normal toward the incoming ray. Three things then used the stored side of the surface instead of the side the camera sees: `facing = N·L`, the `bias * Ng` shadow offset, and `tangentPlaneOffset`. The shadow ray started on the far side and did not see its own surface as a blocker.
+
+**Fix.** In [programs.cu](../src/optix/programs.cu), closest-hit computes `side = dot(Ng, rayDir) > 0 ? -1 : 1` and multiplies `Ng` by it. It also multiplies `facing` by `side` and passes `side` to `tangentPlaneOffset`, which then measures from the flipped vertex normals. The normal and albedo buffers and the Normals debug view still show the stored normal. Whether G-buffer normals should face the camera is left open for the denoiser phase. Front-face hits use `side = 1` and are unchanged.
+
+**Verified (2026-12-09).** Readback harness `build/phase9_backface.cpp` (built by `phase9_backface.cmd`, same pattern as the Phase 8 readback) on an RTX 5080, 1280 × 720. It renders `build/phase8_plane.obj` (quad at z = -5, normal +Z, default albedo `(0, 0.5, 1)`) and checks every hit pixel, using the depth buffer to tell hits from misses:
+- Front view (camera at origin, yaw -90): all 248,004 hit pixels equal `(0, 0.40, 0.80)` = `albedo * (0.85 * 0.8 + 0.12)`, both before and after the fix.
+- Back view (camera at z = -10, yaw 90): before the fix, all 248,004 hit pixels were `(0, 0.40, 0.80)`, fully lit, which reproduces the bug. After the fix, all equal `(0, 0.06, 0.12)` = `albedo * ambient`.
+- Suzanne lit frame (camera at z = 3, yaw -90): the framebuffer is byte-identical before and after the fix, so front-face shading is unchanged.
+
+Only flat geometry seen from behind was tested. The flipped `tangentPlaneOffset` on curved back faces was not exercised.

@@ -12,10 +12,11 @@ extern "C" __constant__ LaunchParams optixLaunchParams;
 
 // Ray Tracing Gems II, ch. 4, listing 4-1. Move a point below a vertex's
 // tangent plane up to it, but never push it inward on concave surfaces.
+// side = -1 measures from the back of the surface (back-face hits).
 static __forceinline__ __device__ float3 tangentPlaneOffset(
-    const float3 p, const Vertex& vertex)
+    const float3 p, const Vertex& vertex, const float side)
 {
-    const float3 n = vertex.normal;
+    const float3 n = make_float3(side * vertex.normal.x, side * vertex.normal.y, side * vertex.normal.z);
     const float n2 = n.x * n.x + n.y * n.y + n.z * n.z;
     if (n2 == 0.0f) return make_float3(0.0f, 0.0f, 0.0f);
 
@@ -97,13 +98,20 @@ extern "C" __global__ void __closesthit__() {
     const float3 rayDir = optixGetWorldRayDirection();
     const float hitT = optixGetRayTmax();
 
+    // If the ray hit the triangle's back, light the side the camera sees.
+    // Only lighting uses this; the normal buffer keeps the stored normal.
+    const float side = (Ng.x * rayDir.x + Ng.y * rayDir.y + Ng.z * rayDir.z > 0.0f) ? -1.0f : 1.0f;
+    Ng.x *= side;
+    Ng.y *= side;
+    Ng.z *= side;
+
     // Reconstruct the world-space intersection position.
     const float3 hitP = make_float3(rayOrigin.x + hitT * rayDir.x, rayOrigin.y + hitT * rayDir.y, rayOrigin.z + hitT * rayDir.z);
     // Blend the three projected positions by blending their offsets from P.
     // The single GAS has no instance transform, so vertices and P share a frame.
-    const float3 da = tangentPlaneOffset(hitP, a);
-    const float3 db = tangentPlaneOffset(hitP, b);
-    const float3 dc = tangentPlaneOffset(hitP, c);
+    const float3 da = tangentPlaneOffset(hitP, a, side);
+    const float3 db = tangentPlaneOffset(hitP, b, side);
+    const float3 dc = tangentPlaneOffset(hitP, c, side);
     const float bias = 1e-3f;
     const float3 shadowOrig = make_float3(
         hitP.x + (w0 * da.x + w1 * db.x + w2 * dc.x) + bias * Ng.x,
@@ -170,9 +178,9 @@ extern "C" __global__ void __closesthit__() {
     );
 
     // Compute the cosine between the surface normal and the light direction.
-    float facing = x * lightDirection.x +
-                   y * lightDirection.y +
-                   z * lightDirection.z;
+    float facing = side * (x * lightDirection.x +
+                           y * lightDirection.y +
+                           z * lightDirection.z);
 
     // A surface facing away from the light gets zero direct light.
     const float visibility = static_cast<float>(visible);
