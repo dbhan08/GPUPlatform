@@ -148,12 +148,29 @@ extern "C" __global__ void __closesthit__() {
         return;
     }
 
+    // Normalize here so a non-unit light_direction can't skew N·L or the shadow ray.
     float3 lightDirection = optixLaunchParams.light_direction;
+    const float lightLength = sqrtf(
+        lightDirection.x * lightDirection.x +
+        lightDirection.y * lightDirection.y +
+        lightDirection.z * lightDirection.z);
+    if (lightLength > 0.0f) {
+        lightDirection.x /= lightLength;
+        lightDirection.y /= lightLength;
+        lightDirection.z /= lightLength;
+    }
+
+    // Compute the cosine between the surface normal and the light direction.
+    const float facing = side * (x * lightDirection.x +
+                                 y * lightDirection.y +
+                                 z * lightDirection.z);
+
     // Assume the light is blocked until proven visible.
     unsigned int visible = 0;
 
-    // Trace a shadow ray toward the directional light.
-    optixTrace(
+    // Trace a shadow ray toward the directional light. Skip it when the
+    // surface faces away, since the direct term is zero either way.
+    if (facing > 0.0f) optixTrace(
         optixLaunchParams.traversable,
 
         shadowOrig,
@@ -177,11 +194,6 @@ extern "C" __global__ void __closesthit__() {
         visible
     );
 
-    // Compute the cosine between the surface normal and the light direction.
-    float facing = side * (x * lightDirection.x +
-                           y * lightDirection.y +
-                           z * lightDirection.z);
-
     // A surface facing away from the light gets zero direct light.
     const float visibility = static_cast<float>(visible);
     float direct = visibility * fmaxf(0.0f, facing);
@@ -191,6 +203,9 @@ extern "C" __global__ void __closesthit__() {
 
     // Direct light plus ambient gives the incoming light.
     // Albedo controls how much of it the surface reflects.
+    // Units: this omits the Lambertian BRDF's 1/pi, so light_color stands for
+    // the light's irradiance divided by pi. Phase 11's albedo/pi BRDF must use
+    // the same convention, or direct and indirect light differ by a factor of pi.
     float red   = albedo.x * (lightColor.x * direct + ambient.x);
     float green = albedo.y * (lightColor.y * direct + ambient.y);
     float blue  = albedo.z * (lightColor.z * direct + ambient.z);
