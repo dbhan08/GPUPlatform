@@ -2,15 +2,15 @@
 
 Real-time neural graphics for [GPUPlatform](../../README.md).
 
-A CUDA/OptiX path tracer that produces cheap noisy frames plus aligned G-buffer features (normals, albedo, depth), which a neural denoiser + temporal reconstruction + super-resolution pipeline reconstructs into a high-quality frame under a strict frame budget.
+A custom CUDA/OptiX path tracer being developed into a **multi-camera physical-AI simulation and perception backend**. After the renderer foundation, pretrained neural denoising and a separate TensorRT perception engine will process time-stamped robot-camera frames using deadline-aware inference batching.
 
-The renderer is the current focus. AI stages (denoiser, TensorRT deployment, temporal reconstruction, super-resolution) come after the renderer's definition of done.
+The renderer is the current focus. **No neural model training from scratch.** See [Physical-AI roadmap](../../docs/PHYSICAL_AI_ROADMAP.md) for multi-camera, pretrained inference, GPU memory, scheduling and simulation integration.
 
 ## Status
 
-**Phase 1 — Toolchain & Application Skeleton** (in progress).
+**Renderer phases 1–20 underway.** Check the current code/build to determine the next unfinished milestone; this README does not assert an unverified completion status.
 
-The full 20-phase renderer roadmap and definition of done live in [`../../PLATFORM.md`](../../PLATFORM.md#renderer-development-phases). Per-phase notes go under [`../../docs/phases/`](../../docs/phases/).
+Renderer Phases 1–20: [`../../PLATFORM.md`](../../PLATFORM.md#renderer-development-phases). Post-renderer Phases 21–33: [`../../docs/PHYSICAL_AI_ROADMAP.md`](../../docs/PHYSICAL_AI_ROADMAP.md).
 
 ## Tech stack
 
@@ -34,12 +34,12 @@ neuralrender/
 │   └── host/          # CPU-side runtime, window, scheduling
 ├── shaders/           # OpenGL blit
 ├── scenes/            # meshes, glTF/OBJ inputs
-├── datasets/          # generated aligned (noisy, reference, normal, depth, albedo) — gitignored
+├── datasets/          # aligned evaluation captures; not a training pipeline — gitignored
 ├── external/          # third-party (glm, tinyobj/tinygltf, stb, tinyexr)
 └── cmake/             # FindOptiX, toolchain helpers
 ```
 
-## Prerequisites (missing right now)
+## Prerequisites (verify before building)
 
 1. **Visual Studio 2022 Community** — <https://visualstudio.microsoft.com/downloads/>
    - Workload: **Desktop development with C++**
@@ -48,8 +48,8 @@ neuralrender/
    - Default install path: `C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.x.x\`
    - After install, set env var `OPTIX_ROOT` to that path (used by our `FindOptiX.cmake`).
 
-CUDA 13.3, CMake 4.4.3, driver 610.88, RTX 5080 already present — see the platform-level [README](../../README.md#environment).
+The platform [README](../../README.md#environment) records a historical setup snapshot; verify current compiler/OptiX/CUDA/CMake installation.
 
 ## Build
 
-_TBD — filled in as Phase 1 lands._
+Use the current CMake project; validate exact build commands on the target development machine.
