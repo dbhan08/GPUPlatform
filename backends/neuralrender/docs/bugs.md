@@ -80,3 +80,9 @@ Format template:
 - Suzanne lit frame (camera at z = 3, yaw -90): the framebuffer is byte-identical before and after the fix, so front-face shading is unchanged.
 
 Only flat geometry seen from behind was tested. The flipped `tangentPlaneOffset` on curved back faces was not exercised.
+
+**Curved back faces verified (2026-12-11).** Readback harness `build/phase9_curved.cpp` (built by `phase9_curved.cmd`), RTX 5080, 1280 × 720, camera at origin, yaw -90. Closest-hit aligns `Ng` with the interpolated normal before it picks `side`, so negating every vertex normal turns front-face hits into back-face hits on the same triangles. Every sign flip is exact in floating point, so the two renders must match bit for bit. Each case renders a front-face reference and a back-face version of one coarse UV-sphere patch:
+- Convex: sphere r = 1.5 at z = -4 (12 × 24), outward normals vs inward normals. 194,332 hit pixels (2,694 ambient-only, 191,634 partly lit). 0 mismatched pixels, max error 0.
+- Concave: far hemisphere (bowl) r = 2 at z = -4 (8 × 24), seen through its opening, inward normals vs outward normals. The rim shadows part of the inside. 301,880 hit pixels (122,794 ambient-only, 179,082 partly lit). 0 mismatched pixels, max error 0.
+
+With the pre-fix shader (`62ca2e4`), the same harness reports 191,638 (convex) and 243,440 (concave) mismatched pixels, max error 1.27, so the test does detect the bug.
