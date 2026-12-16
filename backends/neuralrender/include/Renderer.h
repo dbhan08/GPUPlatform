@@ -29,6 +29,7 @@ public:
 
     void updateCamera(const CameraBasis& basis);
     void setDisplayMode(DisplayMode mode);
+    void setLightSamplesPerHit(unsigned int count);
     void render();
     void downloadFramebuffer(std::vector<float4>& pixels);
     void downloadDepthBuffer(std::vector<float>& depths);

@@ -4,6 +4,7 @@
 
 
 #include <optix_device.h>
+#include <math_constants.h>
 #include <cstddef>
 #include <cstdint>
 
@@ -29,6 +30,97 @@ static __forceinline__ __device__ float3 tangentPlaneOffset(
     return make_float3(scale * n.x, scale * n.y, scale * n.z);
 }
 
+
+// Move one representable float outward without a scene-scale bias.
+static __forceinline__ __device__ float stepOutward(float position, float normal)
+{
+    if (normal == 0.0f) return position;
+    return nextafterf(position, copysignf(CUDART_INF_F, normal));
+}
+
+static __forceinline__ __device__ unsigned int shadowVisible(
+    const float3 origin, const float3 direction, const float maxDistance)
+{
+    unsigned int visible = 0;
+    optixTrace(
+        optixLaunchParams.traversable,
+        origin,
+        direction,
+        0.0f,
+        maxDistance,
+        0.0f,
+        OptixVisibilityMask(255),
+        OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT |
+        OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT |
+        OPTIX_RAY_FLAG_DISABLE_ANYHIT,
+        RAY_TYPE_SHADOW,
+        RAY_TYPE_COUNT,
+        RAY_TYPE_SHADOW,
+        visible
+    );
+    return visible;
+}
+
+static __forceinline__ __device__ unsigned int visibleToPoint(
+    const float3 origin, const float3 target)
+{
+    // Displacement from this shadow-ray origin to the sampled lamp point.
+    const float3 delta = make_float3(
+        target.x - origin.x,
+        target.y - origin.y,
+        target.z - origin.z
+    );
+
+    const float distance = sqrtf(
+        delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
+    );
+    if (!(distance > 0.0f) || !isfinite(distance)) return 0u;
+
+    // A unit direction makes the OptiX ray parameter a world-space distance.
+    const float3 direction = make_float3(
+        delta.x / distance, delta.y / distance, delta.z / distance
+    );
+
+    // Stop just before the target so a wall behind the lamp cannot block it.
+    return shadowVisible(origin, direction, nextafterf(distance, 0.0f));
+}
+
+static __forceinline__ __device__ unsigned int hashBits(unsigned int value)
+{
+    // Mix high and low bits so nearby inputs produce different bit patterns.
+    value ^= value >> 16;
+    value *= 0x7feb352du;
+    value ^= value >> 15;
+    value *= 0x846ca68bu;
+    return value ^ (value >> 16);
+}
+
+static __forceinline__ __device__ float2 lightSampleUV(
+    unsigned int pixelIndex, unsigned int frameIndex, unsigned int sampleIndex)
+{
+    // Give this pixel and frame a repeatable starting value.
+    const unsigned int seed = hashBits(hashBits(pixelIndex) + frameIndex);
+
+    // Reserve two inputs per sample: one for u and one for v.
+    const unsigned int first = seed + 2u * sampleIndex;
+
+    // Keep 24 bits, then divide by 2^24 to get a float in [0, 1).
+    const float scale = 1.0f / 16777216.0f;
+    const float u = static_cast<float>(hashBits(first)      >> 8) * scale;
+    const float v = static_cast<float>(hashBits(first + 1u) >> 8) * scale;
+    return make_float2(u, v);
+}
+
+static __forceinline__ __device__ float3 pointOnAreaLight(
+    const AreaLight& light, float u, float v)
+{
+    // Start at the corner and move a fraction of the way along each edge.
+    return make_float3(
+        light.corner.x + u * light.edge1.x + v * light.edge2.x,
+        light.corner.y + u * light.edge1.y + v * light.edge2.y,
+        light.corner.z + u * light.edge1.z + v * light.edge2.z
+    );
+}
 
 extern "C" __global__ void __closesthit__() {
     // Get the addresses of this mesh's GPU buffers from the SBT.
@@ -147,70 +239,48 @@ extern "C" __global__ void __closesthit__() {
         );
         return;
     }
+    const unsigned int sampleCount = optixLaunchParams.lightSamplesPerHit > 0u? optixLaunchParams.lightSamplesPerHit : 1u;
+    const AreaLight& light = optixLaunchParams.areaLight;
+    const float3 areaNormal = make_float3(light.edge1.y * light.edge2.z - light.edge1.z * light.edge2.y, light.edge1.z * light.edge2.x - light.edge1.x * light.edge2.z, light.edge1.x * light.edge2.y - light.edge1.y * light.edge2.x);
+    const bool movedByCorrection = shadowOrig.x != hitP.x + bias * Ng.x || shadowOrig.y != hitP.y + bias * Ng.y || shadowOrig.z != hitP.z + bias * Ng.z;
 
-    // Normalize here so a non-unit light_direction can't skew N·L or the shadow ray.
-    float3 lightDirection = optixLaunchParams.light_direction;
-    const float lightLength = sqrtf(
-        lightDirection.x * lightDirection.x +
-        lightDirection.y * lightDirection.y +
-        lightDirection.z * lightDirection.z);
-    if (lightLength > 0.0f) {
-        lightDirection.x /= lightLength;
-        lightDirection.y /= lightLength;
-        lightDirection.z /= lightLength;
+    const float3 surfaceOrig = make_float3(stepOutward(a.position.x + fmaf(w2, ac.x, w1 * ab.x), Ng.x), stepOutward(a.position.y + fmaf(w2, ac.y, w1 * ab.y), Ng.y), stepOutward(a.position.z + fmaf(w2, ac.z, w1 * ab.z), Ng.z));
+        float weightSum = 0.0f;
+
+    for (unsigned int sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
+        const float2 uv = lightSampleUV( pixelIndex, optixLaunchParams.frameIndex, sampleIndex);
+        const float3 lampPoint = pointOnAreaLight(light, uv.x, uv.y);
+
+        const float3 delta = make_float3(lampPoint.x - hitP.x, lampPoint.y - hitP.y, lampPoint.z - hitP.z);
+        const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+        if (!(distanceSquared > 0.0f)) continue;
+
+        const float invDistance = rsqrtf(distanceSquared);
+        const float3 L = make_float3(delta.x * invDistance, delta.y * invDistance, delta.z * invDistance);
+
+        const float facing = side * (x * L.x + y * L.y + z * L.z);
+        const float projectedArea = -(areaNormal.x * L.x + areaNormal.y * L.y + areaNormal.z * L.z);
+        if (facing <= 0.0f || projectedArea <= 0.0f) continue;
+
+        unsigned int visible = visibleToPoint(shadowOrig, lampPoint);
+
+        // Preserve the existing nose-shadow recheck for this lamp direction.
+        const float geometricFacing = Ng.x * L.x + Ng.y * L.y + Ng.z * L.z;
+        if (!visible && geometricFacing > 0.0f && movedByCorrection) {
+            visible = visibleToPoint(surfaceOrig, lampPoint);
+        }
+
+        if (visible) {
+            weightSum += facing * projectedArea / (CUDART_PI_F * distanceSquared);
+        }
     }
 
-    // Compute the cosine between the surface normal and the light direction.
-    const float facing = side * (x * lightDirection.x +
-                                 y * lightDirection.y +
-                                 z * lightDirection.z);
+    const float weight = weightSum / static_cast<float>(sampleCount);
 
-    // Assume the light is blocked until proven visible.
-    unsigned int visible = 0;
+    // Reflected RGB = surface albedo × emitted lamp radiance × sample weight.
+    optixLaunchParams.frameBuffer[pixelIndex] = make_float4( albedo.x * light.radiance.x * weight, albedo.y * light.radiance.y * weight, albedo.z * light.radiance.z * weight,1.0f);
 
-    // Trace a shadow ray toward the directional light. Skip it when the
-    // surface faces away, since the direct term is zero either way.
-    if (facing > 0.0f) optixTrace(
-        optixLaunchParams.traversable,
 
-        shadowOrig,
-        lightDirection,
-
-        0.0f,
-        1e16f,
-
-        0.0f,
-
-        OptixVisibilityMask(255),
-
-        OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT |
-        OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT |
-        OPTIX_RAY_FLAG_DISABLE_ANYHIT,
-
-        RAY_TYPE_SHADOW,
-        RAY_TYPE_COUNT,
-        RAY_TYPE_SHADOW,
-
-        visible
-    );
-
-    // A surface facing away from the light gets zero direct light.
-    const float visibility = static_cast<float>(visible);
-    float direct = visibility * fmaxf(0.0f, facing);
-
-    float3 lightColor = optixLaunchParams.light_color;
-    float3 ambient = optixLaunchParams.ambient;
-
-    // Direct light plus ambient gives the incoming light.
-    // Albedo controls how much of it the surface reflects.
-    // Units: this omits the Lambertian BRDF's 1/pi, so light_color stands for
-    // the light's irradiance divided by pi. Phase 11's albedo/pi BRDF must use
-    // the same convention, or direct and indirect light differ by a factor of pi.
-    float red   = albedo.x * (lightColor.x * direct + ambient.x);
-    float green = albedo.y * (lightColor.y * direct + ambient.y);
-    float blue  = albedo.z * (lightColor.z * direct + ambient.z);
-
-    optixLaunchParams.frameBuffer[pixelIndex] = make_float4(red, green, blue, 1.0f);
     
 }
 

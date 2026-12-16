@@ -62,6 +62,7 @@ bool Window::keyDown(Key k) const {
         case Key::Space:  glfwKey = GLFW_KEY_SPACE;      break;
         case Key::LShift: glfwKey = GLFW_KEY_LEFT_SHIFT; break;
         case Key::N:      glfwKey = GLFW_KEY_N;          break;
+        case Key::L:      glfwKey = GLFW_KEY_L;          break;
     }
 
     return glfwGetKey(window_, glfwKey) == GLFW_PRESS;

@@ -50,6 +50,8 @@ int main(int argc, char* argv[]) {
 
 
     std::vector<float4> pixels;
+    unsigned int lightSamples = 1u;
+    bool lWasDown = false;
 
     while (!window.shouldClose()) {
         window.pollEvents();
@@ -79,6 +81,14 @@ int main(int argc, char* argv[]) {
             window.setTitle(view.title);
         }
         nWasDown = nDown;
+
+        const bool lDown = window.keyDown(Window::Key::L);
+        if (lDown && !lWasDown) {
+            lightSamples = (lightSamples == 1u) ? 16u : 1u;
+            renderer.setLightSamplesPerHit(lightSamples);
+            std::cout << "Lamp samples per hit: " << lightSamples << '\n';
+        }
+        lWasDown = lDown;
 
         double mdx, mdy;
         window.getMouseDelta(mdx, mdy);

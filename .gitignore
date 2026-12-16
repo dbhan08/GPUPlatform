@@ -54,6 +54,7 @@ renders/
 *.png
 *.jpg
 !docs/**/*.png
+!backends/neuralrender/docs/suzanne-nose-shadow.png
 
 # Model artifacts
 *.onnx

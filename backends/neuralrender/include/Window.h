@@ -12,7 +12,7 @@ public:
     void setTitle(const char* title);
     void display(const float* pixels, int width, int height);
 
-    enum class Key { W, A, S, D, Space, LShift, N };
+    enum class Key { W, A, S, D, Space, LShift, N, L };
 
     bool keyDown(Key k) const;
     void getMouseDelta(double& dx, double& dy);

@@ -86,3 +86,31 @@ Only flat geometry seen from behind was tested. The flipped `tangentPlaneOffset`
 - Concave: far hemisphere (bowl) r = 2 at z = -4 (8 × 24), seen through its opening, inward normals vs outward normals. The rim shadows part of the inside. 301,880 hit pixels (122,794 ambient-only, 179,082 partly lit). 0 mismatched pixels, max error 0.
 
 With the pre-fix shader (`62ca2e4`), the same harness reports 191,638 (convex) and 243,440 (concave) mismatched pixels, max error 1.27, so the test does detect the bug.
+
+## 2026-12-11 — False self-shadow at Suzanne’s upper nose crease — status: verified
+
+**Symptom.** A thin, nearly black line crosses the upper edge of the blue nose in Lit view. A faint crease belongs there: the mesh really blocks some light. The defect was the extra dark pixels on either side of that fold.
+
+![Magnified nose from the front camera, before and after the fix, followed by a map of the 34 dark crease pixels](suzanne-nose-shadow.png)
+
+Left and center show the original and fixed RTX 5080 readbacks at 4× magnification. On the right, yellow marks the 18 false shadows that cleared. Magenta marks the 16 genuine fold shadows that stayed dark. All three panels show the same crop.
+
+**Reproduce one pixel.**
+
+1. Use the pre-fix shader from commit `44d56b0d8e13`. Load `assets/suzanne.obj` and render one 640 × 512 Lit frame. Set the camera position to `(-2.494, 1.08, 7.44)`, yaw to −90°, pitch to 0°, and vertical FOV to 42°. Use the Phase 9 directional light `(0, 0.6, 0.8)`, strength 0.85 and ambient 0.12.
+2. Call `downloadFramebuffer`. Inspect `pixels[265 * 640 + 316]`, OptiX pixel `(316, 265)`. In an image viewer whose origin is the top left, look at `(316, 246)`. For the recorded 8-bit RGB values, clamp each linear channel to [0, 1], multiply by 255 and truncate.
+3. The original pixel reads `(0, 15, 30)`, exactly the ambient-only blue. The fixed pixel reads `(0, 123, 246)`. Use that same camera and pixel for every trace below.
+
+**How we isolated the cause.** The camera ray hit OBJ face 162, on the triangle with vertex IDs 139, 177 and 165. Both the smooth normal and the flat triangle faced the light (`N·L = 0.9971`, `Ng·L = 0.7307`). That ruled out the cosine term as the reason direct light vanished. We replayed the ray on the CPU against the loader’s triangulation, holding the hit point, light direction and mesh fixed. Only the shadow-ray origin varied.
+
+| Shadow-ray origin | First blocker toward the light |
+|---|---|
+| True camera hit, excluding only the originating triangle | None. Neighboring triangles were still eligible. |
+| Hit plus the existing `0.001 * Ng` bias | None. |
+| Production origin, including the blended tangent-plane offset | OBJ face 144, vertices 71, 139 and 198, about 0.000849 scene units from the shifted origin. |
+
+**Root cause.** Picture two parallel rays leaving the nose toward the same light. The ray from the visible surface clears the neighboring face. The tangent-plane correction moves the starting point about 0.0070 scene units at the probe, putting the second ray behind that face. OptiX correctly reports a blocker along the shifted path. The shader then removes the direct light from the original surface point. The two OBJ quads at the bridge each fold by about 62.5° across their triangulation diagonal, which explains why nearby pixels can have genuine self-shadowing as well.
+
+**Experiments and fix.** Disabling the correction wherever `Ng·L > 0` cleared the 18 false nose pixels but introduced dark marks near the eyes. Flipping the two quad diagonals moved the seam and left 35 dark pixels in the measured region. The final shader keeps the existing corrected ray. When that ray is blocked, the triangle faces the light, and the correction actually moved the origin beyond the ordinary bias, it checks visibility once more. It reconstructs the hit from the triangle vertices and barycentric weights, rounds each coordinate one representable float outward along the geometric normal where that component is nonzero, and traces toward the same light. A clear second ray restores direct lighting. [Closest-hit and shadow visibility code](../src/optix/programs.cu)
+
+**Verification.** In the front-view crease region (OptiX x = 282–357, y = 263–270, inclusive), all 18 false shadows cleared and all 16 true shadows remained. Across the front and oblique views, CPU intersection checks confirmed a clear path at all 156 recovered pixels (99 front, 57 oblique). The eye regression did not recur. All 3,104 floor-shadow pixels in the floor scene retained their values, and the convex, concave and flat back-face checks passed. The front view issued 1,717 rechecks for 107,481 initial shadow rays (1.6%).

@@ -49,6 +49,11 @@ Renderer::Renderer(
     launchParams_.light_direction = make_float3(0.0f, 0.6f, 0.8f);
     launchParams_.light_color = make_float3(0.85f, 0.85f, 0.85f);
     launchParams_.ambient = make_float3(0.12f, 0.12f, 0.12f);
+    launchParams_.areaLight.corner = make_float3(-4.0f, 2.5f, -5.0f);
+    launchParams_.areaLight.edge1  = make_float3( 2.0f, 0.0f,  0.0f); // Across X.
+    launchParams_.areaLight.edge2  = make_float3( 0.0f, 0.0f,  2.0f); // Across Z.
+    launchParams_.areaLight.radiance = make_float3(10.0f, 10.0f, 10.0f);
+    setLightSamplesPerHit(1u);
     buildAccel(mesh);
     createModule();
     createProgramGroups();
@@ -468,6 +473,10 @@ void Renderer::updateCamera(const CameraBasis& basis) {
 
 void Renderer::setDisplayMode(DisplayMode mode) {
     launchParams_.displayMode = mode;
+}
+
+void Renderer::setLightSamplesPerHit(unsigned int count) {
+    launchParams_.lightSamplesPerHit = count > 0u ? count : 1u;
 }
 void Renderer::downloadFramebuffer(std::vector<float4>& pixels) {
     pixels.resize(static_cast<size_t>(width_) * height_);

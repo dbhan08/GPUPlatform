@@ -95,3 +95,44 @@ Format template:
 **Verified.** Read back the depth buffer for a 6 × 4 quad at `z = -5`, camera at the origin looking down -Z, 60° vertical FOV, 1280 × 720. Each probe matches the hand-computed `5 * sqrt(1 + (u·aspect·tan30°)² + (v·tan30°)²)`: pixel (640,360) = 5.000, (320,180) = 5.79962, (960,540) = 5.80516. Pixel (0,0) falls outside the quad and reads 0.
 
 **Revisit when.** Phase 17 dataset export. Conventional depth EXRs and denoiser inputs often treat `0` as "at the camera" and use `+inf` or a far value for "no hit". Decide then whether to remap `0` at export time or change the miss value in the shader.
+
+---
+
+## 2026-12-12 — Phase 10 — Sampling the area light in the OptiX shader
+
+**Context.** Each direct-light sample needs two repeatable fractions, one along each panel edge. Adjacent pixels and successive samples have closely related integer indices.
+
+**Options.** Use the host standard library’s integer hash, use a small device-side mixer, or bring forward the full Phase 12 RNG.
+
+**Chosen.** Use Chris Wellons’ 32-bit `lowbias32` mixer as `hashBits()`. Seed it from the pixel and frame indices. Sample `s` hashes the two slots `seed + 2*s` and `seed + 2*s + 1`. Taking the high 24 bits of each result and multiplying by 2⁻²⁴ gives `u, v` in [0, 1). A fixed pixel, frame and sample reproduce the same lamp point without storing RNG state per pixel. [Hash Prospector implementation](https://github.com/skeeto/hash-prospector#two-round-functions) · [Upstream Unlicense](https://github.com/skeeto/hash-prospector/blob/master/UNLICENSE)
+
+**Why.** C++ leaves the integer hash algorithm to the implementation. An identity hash is permitted. With that implementation, inputs 100 and 101 both give zero after our eight-bit right shift. The standard hash requirements do not guarantee the high-bit mixing this sampler uses. Hash Prospector measures how changing one input bit affects the output bits. [C++ hash requirements](https://eel.is/c++draft/hash.requirements) · [cppreference implementation notes](https://en.cppreference.com/w/cpp/utility/hash#Notes)
+
+**Verified.** In two minimal CUDA kernels compiled with CUDA 13.3, MSVC and `nvcc --optix-ir --relocatable-device-code=true`, the compiler rejected `std::hash<unsigned int>{}(x)` as a host-only call. The shader’s `hashBits(x)` compiled successfully. The identity example illustrates a portable sampling concern. The observed MSVC failure was the execution-space restriction. [NVIDIA CUDA execution-space rules](https://docs.nvidia.com/cuda/archive/13.3.0/cuda-programming-guide/05-appendices/cpp-language-extensions.html#execution-space-specifiers)
+
+**Revisit when.** Phase 12 adds random dimensions for camera jitter and bounce directions. Keep the two-coordinate interface to the panel sampler so the RNG can change independently.
+
+---
+
+## 2026-12-12 — Phase 10 — Panel visibility and light samples per hit
+
+**Context.** The Suzanne-and-floor scene needs a finite light source to show the transition from full shadow to full illumination. The camera can observe that transition on the floor even when the fixture itself is invisible.
+
+| Decision | Chosen behavior | Reason and alternative |
+|---|---|---|
+| Lamp visibility | Use an invisible, one-sided rectangular emitter defined by a corner, two edges and emitted radiance in `LaunchParams`. | Sampling points on the rectangle is sufficient for direct lighting. A camera-visible fixture would also need intersectable geometry and emission on a camera hit. Revisit when a simulated camera needs to see the fixture in RGB and depth. |
+| Light samples per hit | Default `lightSamplesPerHit` to 1. Use **L** to toggle between 1 and 16 for preview. | One sample preserves raw sampling noise for later pretrained denoiser evaluation. Averaging 16 light contributions at the same hit makes the soft edge easier to inspect, at higher shadow-tracing cost. A configurable count also permits a headless caller to select the mode. |
+
+**Camera SPP.** Both settings use one center-of-pixel camera ray in Phase 10. The 16-sample preview selects 16 lamp points from that same surface hit. Keep the light sample count fixed and report it separately when comparing camera SPP later.
+
+**Verified 2026-12-15.** Lit shading samples the rectangular emitter. In the interactive Suzanne-and-floor scene, pressing **L** once switched from 1 to 16 samples, holding the key kept that setting, and pressing again restored 1 sample.
+
+A fixed-camera Release run on an RTX 5080 at 1280 × 720 measured the median of 51 calls to `Renderer::render()` per setting after 10 warm-up frames. The timing includes GPU synchronization and excludes framebuffer download and display. Noise is the root-mean-square difference in the linear blue channel between two consecutive frames across the full image.
+
+| Lamp samples per hit | Median render time (ms) | Frame-to-frame noise (RMS) |
+|---|---:|---:|
+| 1 at startup | 0.130 | 0.07488 |
+| 16 after switching | 0.504 | 0.01858 |
+| 1 after switching back | 0.125 | 0.07468 |
+
+For this scene and camera, the 16-sample preview reduced measured noise by about 4× and took about 3.9× as long to render.
