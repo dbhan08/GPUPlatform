@@ -136,3 +136,28 @@ A fixed-camera Release run on an RTX 5080 at 1280 × 720 measured the median of 
 | 1 after switching back | 0.125 | 0.07468 |
 
 For this scene and camera, the 16-sample preview reduced measured noise by about 4× and took about 3.9× as long to render.
+
+---
+
+## 2026-12-19 — Phase 10 — Keep the directional light next to the area light; drop ambient
+
+**Context.** The Phase 10 commit (`635f3c3`) replaced the Phase 9 directional light with the area light instead of adding the area light alongside it. `light_direction`, `light_color` and `ambient` stayed in `LaunchParams` and were still set in `Renderer.cpp`, but no shader read them. Shadows were pure black. The roadmap's "Add sampled area lights" does not say whether Phase 9's light stays.
+
+**Options.**
+- **A. Area light only.** Delete the three unused fields.
+- **B. Both lights.** Bring back the directional light as a second term added to the same pixel sum.
+
+**Chosen.** B. `DirectionalLight sun { direction, irradiance }` replaces the three loose fields. The closest-hit shader adds `albedo/π · E · max(0, N·L) · visible` to the area light result. Setting either light's strength to zero skips its shadow rays, so sun-only, lamp-only and both can be selected from the host. The ambient term is removed.
+
+**Why.**
+- *Cheap.* One shadow ray per hit and no random sampling, so it adds no noise.
+- *Dataset variety.* Phase 17 export gets hard sun shadows, soft lamp shadows, or both.
+- *Noise-free baseline.* With the lamp off, the image is deterministic, so noise can be traced to the area light.
+- *Units.* Both lights now use the Lambertian `albedo/π` BRDF, so their contributions add without a hidden factor of π. Phase 9's `light_color = 0.85` left out the 1/π, so `E = 0.85·π ≈ 2.67` reproduces the Phase 9 brightness.
+
+**Default: sun off.** The sun ships with irradiance 0, and the 2.67 line stays commented out in `Renderer.cpp` for switching back. At 2.67 the sun added about 0.51 to the floor where the lamp added about 0.73. That filled in the lamp's penumbra and clipped lit areas above 1.0, so the soft shadows washed out and the sun's hard shadow dominated. A scene that wants sun light sets the irradiance explicitly. The sun stays a pure direction (zero angular size). An angular-radius sun would soften its edge by only about 1–2 pixels at this scene's scale.
+- *Ambient.* It stood in for indirect light. Phase 11 computes indirect light directly, and a constant term would count it twice.
+
+The sun's shadow ray starts from the same tangent-plane-corrected origin as the lamp samples. It applies the same nose-crease recheck from the 2026-12-11 bug, because that bug comes from where the ray starts, not from which light it aims at.
+
+**Revisit when.** A scene needs more than one lamp or sun. At that point move to a light array with a count in `LaunchParams` and choose between summing all lights or sampling one per hit. Also revisit at Phase 11: shadows stay black until indirect light lands.

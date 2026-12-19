@@ -245,9 +245,12 @@ extern "C" __global__ void __closesthit__() {
     const bool movedByCorrection = shadowOrig.x != hitP.x + bias * Ng.x || shadowOrig.y != hitP.y + bias * Ng.y || shadowOrig.z != hitP.z + bias * Ng.z;
 
     const float3 surfaceOrig = make_float3(stepOutward(a.position.x + fmaf(w2, ac.x, w1 * ab.x), Ng.x), stepOutward(a.position.y + fmaf(w2, ac.y, w1 * ab.y), Ng.y), stepOutward(a.position.z + fmaf(w2, ac.z, w1 * ab.z), Ng.z));
-        float weightSum = 0.0f;
+    float weightSum = 0.0f;
 
-    for (unsigned int sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
+    // Zero radiance turns the lamp off and skips its shadow rays.
+    const bool areaOn = light.radiance.x > 0.0f || light.radiance.y > 0.0f || light.radiance.z > 0.0f;
+
+    for (unsigned int sampleIndex = 0; areaOn && sampleIndex < sampleCount; ++sampleIndex) {
         const float2 uv = lightSampleUV( pixelIndex, optixLaunchParams.frameIndex, sampleIndex);
         const float3 lampPoint = pointOnAreaLight(light, uv.x, uv.y);
 
@@ -277,8 +280,40 @@ extern "C" __global__ void __closesthit__() {
 
     const float weight = weightSum / static_cast<float>(sampleCount);
 
-    // Reflected RGB = surface albedo × emitted lamp radiance × sample weight.
-    optixLaunchParams.frameBuffer[pixelIndex] = make_float4( albedo.x * light.radiance.x * weight, albedo.y * light.radiance.y * weight, albedo.z * light.radiance.z * weight,1.0f);
+    // Directional sun: one exact shadow ray, so it adds no sampling noise.
+    const DirectionalLight& sun = optixLaunchParams.sun;
+    float sunWeight = 0.0f;
+
+    // Normalize here so a non-unit direction can't skew N·L or the shadow ray.
+    float3 sunDirection = sun.direction;
+    const float sunLength = sqrtf(sunDirection.x * sunDirection.x + sunDirection.y * sunDirection.y + sunDirection.z * sunDirection.z);
+    const bool sunOn = sunLength > 0.0f && (sun.irradiance.x > 0.0f || sun.irradiance.y > 0.0f || sun.irradiance.z > 0.0f);
+
+    if (sunOn) {
+        sunDirection = make_float3(sunDirection.x / sunLength, sunDirection.y / sunLength, sunDirection.z / sunLength);
+
+        // Skip the shadow ray when the surface faces away: the term is zero either way.
+        const float sunFacing = side * (x * sunDirection.x + y * sunDirection.y + z * sunDirection.z);
+        if (sunFacing > 0.0f) {
+            unsigned int visible = shadowVisible(shadowOrig, sunDirection, 1e16f);
+
+            // Same nose-shadow recheck as the lamp samples.
+            const float geometricFacing = Ng.x * sunDirection.x + Ng.y * sunDirection.y + Ng.z * sunDirection.z;
+            if (!visible && geometricFacing > 0.0f && movedByCorrection) {
+                visible = shadowVisible(surfaceOrig, sunDirection, 1e16f);
+            }
+
+            // Lambertian BRDF albedo/pi times irradiance E times cos.
+            if (visible) sunWeight = sunFacing / CUDART_PI_F;
+        }
+    }
+
+    // Reflected RGB = albedo × (lamp radiance × lamp weight + sun irradiance × sun weight).
+    optixLaunchParams.frameBuffer[pixelIndex] = make_float4(
+        albedo.x * (light.radiance.x * weight + sun.irradiance.x * sunWeight),
+        albedo.y * (light.radiance.y * weight + sun.irradiance.y * sunWeight),
+        albedo.z * (light.radiance.z * weight + sun.irradiance.z * sunWeight),
+        1.0f);
 
 
     

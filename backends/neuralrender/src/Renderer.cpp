@@ -46,9 +46,11 @@ Renderer::Renderer(
     CU_CHECK(cuMemcpyHtoD(d_indices_, mesh.indices.data(), indexBytes));
 
     allocateBuffers();
-    launchParams_.light_direction = make_float3(0.0f, 0.6f, 0.8f);
-    launchParams_.light_color = make_float3(0.85f, 0.85f, 0.85f);
-    launchParams_.ambient = make_float3(0.12f, 0.12f, 0.12f);
+    // Sun uses the Phase 9 direction. Off by default so the area light's soft shadows show.
+    launchParams_.sun.direction  = make_float3(0.0f, 0.6f, 0.8f);
+    // To restore Phase 9 brightness, use this line instead (0.85 left out the 1/pi, so E = 0.85 * pi):
+    // launchParams_.sun.irradiance = make_float3(2.67f, 2.67f, 2.67f);
+    launchParams_.sun.irradiance = make_float3(0.0f, 0.0f, 0.0f);
     launchParams_.areaLight.corner = make_float3(-4.0f, 2.5f, -5.0f);
     launchParams_.areaLight.edge1  = make_float3( 2.0f, 0.0f,  0.0f); // Across X.
     launchParams_.areaLight.edge2  = make_float3( 0.0f, 0.0f,  2.0f); // Across Z.

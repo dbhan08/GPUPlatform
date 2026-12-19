@@ -22,6 +22,11 @@ struct AreaLight {
     float3 radiance;  // RGB light emitted from the front of the panel.
 };
 
+struct DirectionalLight {
+    float3 direction;   // From the surface toward the light. Normalized in the shader.
+    float3 irradiance;  // RGB irradiance on a surface facing the light. Zero turns it off.
+};
+
 struct LaunchParams {
     unsigned int frameIndex;
     unsigned int width;
@@ -29,9 +34,7 @@ struct LaunchParams {
     float4 *frameBuffer;
     OptixTraversableHandle traversable;
     CameraBasis camera;
-    float3 light_direction; // Unit direction from the surface toward the light
-    float3 light_color;     // RGB strength of the direct light
-    float3 ambient;         // Small RGB contribution for surfaces in shade
+    DirectionalLight sun;
     AreaLight areaLight;
     unsigned int lightSamplesPerHit;
     float4* normalBuffer;
