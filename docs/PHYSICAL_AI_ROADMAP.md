@@ -4,6 +4,8 @@
 >
 > **Scope:** extend the existing C++/CUDA/OptiX renderer into a GPU-native, deadline-aware, multi-camera RGB simulation and perception backend for a warehouse/robotics demo. **No model training from scratch.**
 
+See [neural rendering experiments](#neural-rendering-experiments), the [custom CUDA kernel plan](#custom-cuda-kernel-plan) and the [benchmark protocol](#reconstruction-and-inference-benchmark-protocol) for implementation choices and acceptance tests.
+
 ## Product: what the system actually does
 
 A simulated robot (later several robots) moves through a warehouse or industrial digital twin. Its cameras generate time-stamped viewpoints of a changing scene. NeuralRenderRT path traces those viewpoints at low SPP, reconstructs camera frames with pretrained inference components, and runs a **separate pretrained perception network through TensorRT**. A GPU runtime balances rendering, reconstruction, and perception across competing sensor deadlines.
@@ -80,11 +82,13 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 - **Done:** a single camera request reliably produces time-stamped, aligned, inspectable GPU outputs.
 
 ### Phase 22 — Pretrained spatial denoising
+- Run the [spatial guide comparisons](#backend-decisions) and the edge-aware CUDA baseline on identical noisy frames.
 - Integrate the OptiX AI Denoiser with guide images and persistent scratch/state allocations.
 - Compare 1/2/4-SPP raw, denoised, and high-SPP *evaluation* references; record latency/quality.
 - **Done:** GPU-only render-to-denoise path with image-quality comparison; no PyTorch training.
 
 ### Phase 23 — Temporal stability and motion
+- Validate the [temporal history contract](#temporal-reconstruction-under-motion-and-dropped-frames) against the custom CUDA reprojection control.
 - Compute motion vectors using current and previous camera/object transforms; validate direction and units.
 - Integrate supported temporal denoising/history handling, camera-cut resets and disocclusion protection.
 - **Done:** reproducible moving-camera sequence with reduced flicker and no corrupt history after scene cuts.
@@ -97,6 +101,7 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 
 ### Phase 25 — Pretrained TensorRT perception backend
 - Choose one permissively licensed, exportable **pretrained** detection/segmentation model; export/obtain ONNX and build an FP16 TensorRT engine.
+- Compare [direct batch-slot packing](#camera-rgb-to-tensorrt) against the model reference before optimizing.
 - Add CUDA preprocessing (resize/letterbox, normalization, layout, datatype) and postprocessing (decode/NMS as needed).
 - Use compatible shape profiles, execution contexts, and asynchronous `enqueueV3` with CUDA stream dependencies.
 - **Done:** sensor RGB yields time-stamped, frame-correlated inference predictions without retraining.
@@ -122,12 +127,13 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 - **Done:** demonstrably improves quality or deadline reliability versus a fixed configuration under changing scene complexity.
 
 ### Phase 29 — Optional super-resolution and inference variants
-- Add a basic spatial upscaling baseline and a deployable **pretrained** SR backend if a compatible GPU model is available.
+- Compare bilinear and native rendering with OptiX spatial and temporal 2× reconstruction first. Evaluate a separate pretrained SR engine only if compatible.
 - Prefer SR on viewer/display RGB; explicitly measure whether it helps or harms perception before using it there.
 - If compatible, compare FP16 and other supported inference precisions/engine profiles with measured accuracy effects.
 - **Done:** benchmarked accuracy/latency tradeoffs, not an unverified model-quality claim.
 
 ### Phase 30 — GPU performance engineering
+- Publish the [kernel evidence](#kernel-verification-and-performance-evidence) for each retained variant.
 - Add CUDA event tracing and Nsight Systems/Compute investigations of OptiX, CUDA preprocessing, TensorRT, history, presentation and transfers.
 - Introduce safe async execution with CUDA streams and events; double buffering where useful.
 - Capture compatible repeatable CUDA/TensorRT subgraphs into CUDA Graphs **only when supported and profitable**; profile before/after.
@@ -150,6 +156,112 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 - Compare: raw low-SPP; denoise/temporal; single-camera; multi-camera with no batching; multi-camera with deadline batching; fixed vs adaptive controller.
 - Stress scenes with motion/lighting/complexity changes and increased camera arrival rates; explicitly show when deadlines cannot be met.
 - **Done:** reproducible demo plus before/after measurements and a documented quality/latency/VRAM tradeoff.
+
+## Neural rendering experiments
+
+**Proposed work for Phases 21–33.** Can a reconstructed 1-SPP frame preserve a distant worker, a pallet edge and a moving forklift as reliably as spending the same GPU time on extra rays? Measure the answer separately for the viewer and the detector. Keep the original Phases 1–20 intact. Their captures, timing harness and profiling tools supply the baselines.
+
+### Which renderer output reaches each consumer?
+
+```text
+OptiX path tracer → immutable linear HDR + primary guides + geometry IDs
+   ├─ raw HDR ───────────────────────────────────┐
+   ├─ spatial denoiser ──────────────────────────┤ select one RGB candidate
+   └─ temporal denoiser OR joint 2× reconstruction ┘
+                       ├─ fixed camera response → model preprocessing → TensorRT perception
+                       └─ display transform → optional display-only SR → viewer
+geometry IDs + depth → independent visibility and annotation evaluation
+matched high-SPP replay → offline image comparison
+```
+
+Run comparisons by replaying the same input or by forking a read-only frame during evaluation. In a timed production trial run only the selected path. A second neural pass can add latency and amplify artifacts. Benchmark joint reconstruction and sequential passes as separate alternatives. Preserve raw frame IDs, poses, timestamps and geometry on every branch. Never create a new sensor observation by interpolating viewer frames.
+
+### Backend decisions
+
+| Order | Candidate and role | What would justify keeping it? |
+|---|---|---|
+| Control | Raw 1/2/4 SPP, native high-SPP and bilinear 2×. Add a small edge-aware CUDA filter as a non-neural baseline. | Quantifies how much improvement comes from additional rays, simple filtering or resampling alone. |
+| First, Phase 22 | [OptiX 9.1 HDR denoiser](https://raytracing-docs.nvidia.com/optix9/guide/optix_guide.251118.A4.pdf#page=170). Use the SDK directly on device images. | Compare noisy color alone, color + albedo, then color + albedo + normal. Retain guides that improve detail enough to justify their preparation cost. |
+| Second, Phase 23 | OptiX temporal denoising at native resolution. | Beats spatial filtering on stable regions while preserving newly visible edges and meeting per-camera deadlines. |
+| Third, Phase 29 | OptiX `UPSCALE2X` and `TEMPORAL_UPSCALE2X` model kinds. Feed low-resolution noisy input directly. | Compare 640×360 → 1280×720 against bilinear, spatial denoise + bilinear and native 1280×720. A quarter of the primary pixels does not imply a fourfold end-to-end speedup. |
+| Independent control | [Open Image Denoise RT](https://www.openimagedenoise.org/documentation.html) with HDR, albedo and normals. Start on captured frames, then test CUDA device support and buffer sharing. | Provides an independent spatial comparison. Record backend, staging, synchronization and guide preparation. Exclude CPU runs from GPU-only rankings. |
+| Optional TensorRT experiment | [Real-ESRGAN x2plus](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/model_zoo.md) as a candidate for display RGB. | Check weight licensing, input range, color order, export support and operator parity first. Compare the original model, ONNX and TensorRT on fixed crops. Inspect invented lettering, oversharpening, tile seams and flicker. Retire if infeasible. |
+
+The first three OptiX experiments share the [SDK denoiser API and model definitions](https://raytracing-docs.nvidia.com/optix9/api/group__optix__types.html). For version-specific headers and samples, use the [NVIDIA SDK releases](https://github.com/NVIDIA/optix-sdk/releases) and the installed 9.1 guide, chapter 16. Record the installed SDK, driver, model kind and enabled guides. TensorRT perception stays independently selectable. An external SR engine gets its own model hash, workspace budget, context and timings.
+
+### Frame contract and denoiser lifecycle
+
+1. **Phase 21, geometry.** Keep linear RGB radiance separate from alpha, debug colors and presentation. Export first-visible diffuse albedo before lighting, a signed unit shading normal, hit mask, ray distance and instance ID. Preserve the stored Phase 10 normal. Derive a camera-space guide in an adapter using the view rotation and an explicit camera-axis convention. A debug color of 0.5 represents a zero component and cannot be used directly. Test a known plane under camera rotation.
+2. **Depth.** For a normalized camera ray, positive forward depth is `hitT * dot(rayDir, cameraForward)`. A front-facing plane should have constant forward depth even where radial distance grows towards the corners. Keep the background mask explicit. Record jitter, sample policy and which primary hit provides the guides, especially at silhouettes.
+3. **Memory.** Describe each image by pointer, format, dimensions, pixel stride, row stride, owner and ready event. Query model requirements with `optixDenoiserComputeMemoryResources`, allocate state and scratch, then call `optixDenoiserSetup` outside the steady-state loop. Match the SDK's HDR intensity or average-color settings to the model. Keep HDR values above one. Reconfigure on dimension or model changes. Fence scratch reuse or isolate concurrent invocations.
+4. **Photometry.** Keep a single documented exposure, tone curve, transfer function and channel order for all detector comparisons. Match the pretrained model's expected input. For display-only SR use the model's own color convention. Lock exposure across replay to avoid confusing exposure changes with temporal flicker.
+5. **Failure handling.** Log the requested and actual backend, failure reason, guide availability and fallback cost. Use spatial filtering on a history reset when necessary, then raw RGB if reconstruction is unavailable. Never silently compare fallback frames as successful neural output.
+
+### Temporal reconstruction under motion and dropped frames
+
+For a rigid moving object, take the current hit in object coordinates and project that same point with each frame's object transform, camera and intrinsics. In homogeneous notation, `p_t = pixel(P_t V_t M_t x_local)`, where `pixel` performs perspective division and viewport mapping. Camera-only motion is insufficient for a moving forklift. Reject invalid projections behind the camera.
+
+At each current pixel store the previous-to-current displacement in pixels for OptiX, `flow = p_now − p_prev`. For a feature that moved from x=100 to x=106, the current pixel stores +6 and a backward lookup reads 106−6=100. Define the image origin and Y sign explicitly. Track jitter separately and apply the selected SDK convention once. Confirm direction with a synthetic translation before enabling moving geometry. See the [OptiX guide on temporal flow and guides](https://raytracing-docs.nvidia.com/optix9/guide/optix_guide.251118.LTR.pdf#page=172).
+
+- Key history by camera, resolution, projection, model and configuration generation. Hold previous output, required internal guides, transforms and frame ID. Ping-pong previous/current buffers and follow the model's first-frame initialization rules, including clearing required internal guides. A recycled buffer is never valid history by itself.
+- For the independent CUDA reference, reproject and compare predicted previous depth to sampled previous depth in the same coordinate frame. Reject offscreen samples, mismatched IDs, incompatible normals and depth discontinuities. Use this mask for diagnostics and reference blending. Pass only documented guide inputs to OptiX.
+- Reset on cuts, stream restarts, incompatible changes and unsupported gaps. Initially reset after any dropped frame. Later test flow against the last **consumed** frame with matching transforms. Interleave cameras A/B and compare against isolated replay. A reset frame must agree with a fresh first-frame run within declared tolerance.
+- Test a stationary camera with fresh random seeds, lateral pan, moving occluder, lighting switch, rapid turn and abrupt cut. Inspect trail length behind moving edges, first-frame recovery and stationary noise. A frozen output can score well on flicker alone.
+
+### Other neural graphics paths
+
+| Option | Integration cost and decision |
+|---|---|
+| [DLSS Ray Reconstruction](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) | Separate viewer prototype. Budget for a supported D3D/Vulkan integration, resource synchronization, camera constants, jitter, motion, depth and material guides. The existing OpenGL presentation path cannot simply call this as an OptiX filter. First demonstrate a supported sample and account for interop copies. |
+| [Neural radiance caching](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) | Estimates indirect light during path tracing. The cited method learns online, which changes the pretrained-only scope. Defer to a separate research branch. A useful control is equal-time fixed bounce depth versus cached path termination, measuring bias after lights move. |
+| [Neural texture compression](https://github.com/NVIDIA-RTX/RTXNTC) | Relevant once texture residency dominates VRAM. Compare precompressed assets with conventional block compression at matched quality. Measure decode cost, material bandwidth and impact on simultaneous inference. Keep asset fitting outside the runtime. |
+| [3D Gaussian splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) | A different scene representation for novel views. Consider a prebuilt static warehouse background only in an isolated experiment. Camera coverage, occlusion against dynamic meshes, metric depth and instance labels require separate validation. |
+
+## Custom CUDA kernel plan
+
+Write the simplest correct version first. Keep optimized variants behind the same test harness. The first three portfolio deliverables are **guide preparation and error reduction**, **temporal reprojection**, and **fused detector input packing**. These exercise geometry, parallel algorithms and inference integration without replacing vendor inference engines. The phase numbers identify integration points. No new prerequisite is added to Phase 11.
+
+| Phase | Candidate kernel and purpose | Correctness baseline and optimization question |
+|---|---|---|
+| 15–17, optional evaluation work | `accumulateRadiance` updates a per-pixel mean with `mu += (sample − mu) / n`. `reduceError` returns sum of squared RGB errors, maximum error, valid count and nonfinite count. | Check against CPU double precision, identical images and a single changed pixel. Compare in-raygen accumulation with a separate pass. Compare block reductions plus a second pass with CUB. Avoid one global atomic per pixel. |
+| 18–21 | `prepareGuides` reads hit flags, normals, ray directions and distances, writes camera normals and forward depth, and optionally packs supported half formats. | CPU transform on a known plane and sphere. Include padded row pitches, misses and unaligned widths. Compare fused versus separate passes and FP32 versus half storage near thin edges. |
+| 22 | `filterAtrous` uses a dilated 5×5 stencil. Weight neighbors by position, normal agreement and depth difference, then normalize. | Compare with scalar reference on flat fields and a depth step. Benchmark direct reads versus shared tiles with halos at strides 1/2/4. Larger halos can erase reuse gains. |
+| 23–24 | `makeFlow`, `validateHistory`, `reprojectHistory` implement the rigid transform, disocclusion mask and non-neural temporal control above. | Test signed six-pixel translations, invalid UVs, revealing a stationary background, moving objects, cuts and interleaved cameras. Compare point versus bilinear RGB sampling. Keep IDs discrete. |
+| 25–26 | `packDetectorInput` writes each selected camera directly to its TensorRT batch slot. Fuse resize, letterbox, color conversion, normalization, channel reorder and precision conversion where equivalent. | Compare staged FP32 and model reference preprocessing at batch 1, 2 and 4. Test portrait, landscape, odd widths, padding and channel impulses. Compare staged, fused and library paths at equal output quality. |
+| 25–26, model dependent | `decodeCandidates` and `compactCandidates` threshold and compact detections with ballots/prefix sums. Optionally implement class-aware NMS if required by the model. | Compare with model-native decode/NMS using empty outputs, equal scores, overlapping classes and capacity overflow. Define deterministic tie breaking. Skip NMS when the engine already performs it. |
+| 27–28 | `reduceFrameStats` produces per-camera luminance, variance and motion summaries from tiles. Copy only summaries for scheduling. | Compare CPU histograms and CUB reductions. Test hot bins and simultaneous cameras. Count event waits and readback delay before using statistics in the controller. |
+| 29–30 | `resizeBilinear` supplies the SR baseline. Optional `stitchTiles` blends overlapping model outputs for large frames. | Validate pixel centers, edges and impulse response. Compare tiled versus whole-frame output, peak scratch size and seam error. Keep tiling only if memory savings justify extra work. |
+
+### Camera RGB to TensorRT
+
+For source dimensions W×H and target U×V, compute the aspect-preserving scale `s = min(U/W, V/H)`. Store the actual rounded resized dimensions, integer left/top padding and effective X/Y scales for each batch slot. For 1280×720 → 640×640 the active image is 640×360, with 140 rows above and below. Padding has to match the model's preprocessing convention.
+
+Assign a thread to each output pixel. For half-pixel sampling use `srcX = (x − left + 0.5) / scaleX − 0.5` inside the active image and likewise for Y. Clamp source taps at borders. Apply nonlinear conversion and interpolation in the same order as the reference. For packed NCHW the element index is `((b*C+c)*V+y)*U+x`. Check the engine's actual tensor format and strides before using that formula. Invert the saved resize and padding on decoded boxes, then attach the camera and frame IDs from slot b.
+
+A 640×640 RGB FP32 intermediate costs 4,915,200 bytes. Removing one full write and reread saves 9,830,400 **logical** bytes per image, or 39,321,600 bytes at batch four. Cache hits, extra taps and register pressure determine the measured gain. Record actual traffic and end-to-end time. Do not infer a speedup from this calculation.
+
+### Kernel verification and performance evidence
+
+- Start with a 2D launch such as 16×16 and compare 32×8. Guard partial tiles. Exercise 1×1, 17×19, 1279×719 and production sizes, independent strides and non-default streams. Keep allocation and synchronization ownership in the renderer/runtime. Use explicit stream and completion-event contracts.
+- Require exact IDs, masks and frame associations. Publish tolerances for float outputs using the CPU reference and precision rounding. Count NaNs and infinities as failures. Run [Compute Sanitizer](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html) memcheck and applicable racecheck/synccheck tests before profiling.
+- Time warmed batches with CUDA events on the relevant stream, and measure request-to-result latency separately with queueing included. Use Nsight Systems to identify idle gaps, transfers and dependencies. Use Nsight Compute on selected kernels for memory throughput, register spills, occupancy, divergence and shared-memory conflicts. Profile separately from latency runs.
+- Report effective bandwidth as logical read + write bytes divided by elapsed seconds. Compare against measured device traffic. See [CUDA best practices](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html) and [TensorRT performance guidance](https://docs.nvidia.com/deeplearning/tensorrt/latest/performance/best-practices.html). Benchmark graph replay only for compatible, stable shapes, buffer addresses and execution contexts.
+- Deliver a reference test, a straightforward kernel, one optimized variant, a reproducible benchmark command and an annotated trace. Document a slower variant when it explains a bottleneck. Prefer the faster correct library implementation in production if the custom kernel loses.
+
+## Reconstruction and inference benchmark protocol
+
+1. **Freeze the experiment.** Save scene revision, trajectory, camera matrices, object transforms, frame IDs, sample seeds, SPP, bounce limit, lights, output resolution, exposure, driver, model versions and GPU settings. Reuse the same noisy input for paired filter comparisons. Use independent sample streams for references and check convergence by doubling reference SPP on selected frames.
+2. **Start small.** Use a diffuse box with a shadow edge and colored walls, then warehouse shelving, narrow pallet gaps, reflective packaging when supported and a moving occluder. Start with a single 720p camera and a fixed detector. Promote two competitive modes to 2/4 cameras at 30/60 Hz where feasible. Measure at equal SPP, then at equal end-to-end time. Keep bounce depth fixed for denoising. Label reduced-depth experiments separately because they change illumination.
+3. **Measure image fidelity.** Report linear HDR RGB RMSE, then PSNR and SSIM under one fixed display transform and range. For unit-range display RGB, PSNR is `10 log10(1/MSE)`. Report exact equality separately. Inspect crops of thin edges, text, shadows and small targets. Keep independent evaluation labels at target resolution when testing 2× output.
+4. **Measure stability.** On valid reprojected pixels compare the reconstructed frame difference to the reference frame difference using the same warp. Report mean absolute residual, valid coverage and error on newly exposed regions separately. A method cannot improve its score by discarding difficult pixels. Include post-cut recovery and cross-camera isolation tests.
+5. **Measure task utility.** Hold detector, confidence settings and preprocessing constant. Compare raw, reconstructed and high-SPP perception against visible geometry annotations mapped to supported classes. Report recall by apparent size, false positives and mAP where labels permit. Otherwise report detection consistency and state the missing ground truth. Include dropped frames in a separate on-time detection rate.
+6. **Choose per consumer.** Predeclare acceptable small-object recall loss, deadline miss rate and VRAM ceiling before comparing runs. Reject modes that violate them. Among survivors compare p50/p95/p99 latency, queue wait, quality and memory. Keep a raw sensor path if denoising only improves the viewer. Report cold start separately and publish frame counts, repeat counts and spread across runs.
+
+| Replay / mode | Input → output / SPP | Cameras / Hz | Render / reconstruct / pack / infer ms | End-to-end p95 / p99 | Miss % / peak MiB | HDR RMSE / temporal residual | Small-object recall |
+|---|---|---|---|---|---|---|---|
+| Fill from measured runs | — | — | — | — | — | — | — |
+
+For Phase 33, publish paired crops and motion clips, the machine-readable run manifest, kernel correctness results, one annotated GPU timeline and a quality-versus-latency plot. Explain which mode the scheduler selected under load and why a rejected mode failed.
 
 ## Concrete demo / acceptance criteria
 
