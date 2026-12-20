@@ -12,6 +12,8 @@ The framing question this system exists to answer:
 
 The original renderer Phases 1–20 and platform vision live in [`PLATFORM.md`](./PLATFORM.md). Post-renderer multi-camera simulation, TensorRT perception, batching and scheduling: [`docs/PHYSICAL_AI_ROADMAP.md`](./docs/PHYSICAL_AI_ROADMAP.md).
 
+[The v1 release plan](./docs/PHYSICAL_AI_ROADMAP.md#finishing-v1-and-adding-research-modules) defines a standalone two-camera demo and optional extensions for training a U-Net, neural upscaling, novel views and Omniverse integration.
+
 ## Status
 
 **Currently building:** the renderer foundation in `backends/neuralrender/` (Phases 1–20). C++/CUDA/OptiX, window, and camera source files already exist; verify build and milestone status before assuming completion.
