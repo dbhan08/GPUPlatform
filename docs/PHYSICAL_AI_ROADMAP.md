@@ -2,7 +2,7 @@
 
 > **Status:** design / future implementation plan. This document is the post-renderer roadmap, not a claim that these features exist today.
 >
-> **Scope:** extend the existing C++/CUDA/OptiX renderer into a GPU-native, deadline-aware, multi-camera RGB simulation and perception backend for a warehouse/robotics demo. **No model training from scratch.**
+> **Scope:** extend the existing C++/CUDA/OptiX renderer into a GPU-native, deadline-aware, multi-camera RGB simulation and perception backend for a warehouse/robotics demo. **v1 runs with pretrained models.** [Optional research modules](#finishing-v1-and-adding-research-modules) include training and deploying our own U-Net.
 
 See [neural rendering experiments](#neural-rendering-experiments), the [custom CUDA kernel plan](#custom-cuda-kernel-plan) and the [benchmark protocol](#reconstruction-and-inference-benchmark-protocol) for implementation choices and acceptance tests.
 
@@ -157,6 +157,54 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 - Stress scenes with motion/lighting/complexity changes and increased camera arrival rates; explicitly show when deadlines cannot be met.
 - **Done:** reproducible demo plus before/after measurements and a documented quality/latency/VRAM tradeoff.
 
+## Finishing v1 and adding research modules
+
+**Release v1 at Phase 33.** A user can replay a warehouse route, see synchronized camera feeds and detections, and reproduce a performance report on one documented GPU. The release works with the bundled configuration and documented pretrained dependencies. No training run, external simulator installation or experimental model is required. Everything below is planned work.
+
+| Milestone | Deliverable that can stand on its own | Exit test |
+|---|---|---|
+| Phases 1–20 | Renderer and repeatable evaluation capture | Replay a fixed pose, compare low/high-SPP frames with aligned primary guides and publish baseline timings. |
+| Phases 21–25 | Single-camera end-to-end demo, then two-camera replay | Toggle raw and OptiX output. Match each TensorRT detection to its original camera, time and frame even when the result arrives late. |
+| Phases 26–30 | Bounded multi-camera runtime | Compare batch-one, deadline batching and adaptive quality on identical trajectories. Show overload behavior, memory use and deadline misses. Optional Phase 29 variants can be skipped. |
+| Phases 31–33 | Versioned local product and report | Ship a documented scene and recorded trajectory source, two-camera configuration, setup and launch instructions, pinned model retrieval with licenses and checksums, replay tests and benchmark manifest. Demonstrate a clean installation without add-ons. |
+
+**Release test.** Run a fixed 60-second, two-camera replay at a declared sensor rate, then an overload replay. Account for every request as delivered, dropped or failed. Report on-time results separately. Require zero cross-camera associations, stale buffer reuse and unreported failures. Demonstrate history reset after a cut, correct behavior with optional modules disabled and stable memory after warm-up. Report the highest sustainable measured mode. Higher camera counts, live Isaac Sim, cloud deployment and 120 FPS remain extensions. Archive the v1 configuration and reference results before changing defaults.
+
+### Extension points
+
+- **Scene input** through `ISceneSource` supplies scene assets, calibrated poses, world updates and simulation time. **Rendered input** through a separate frame adapter supplies already rendered images. A recorded source must be able to replay both contracts without a live simulator.
+- **Reconstruction** through `IReconstructor` exposes required guides, supported dimensions, color convention, history and scratch requirements. Enqueue a read-only frame on a supplied CUDA stream into a distinct output and return a ready event. Reset by camera and configuration generation. Select raw, OptiX or the optional U-Net per camera. Keep the perception engine, context, batch queue and memory budget separate.
+- **Outputs** through `ISensorSink` preserve the source IDs and timestamp. A viewer-only effect cannot alter metric depth, instance masks, simulation time or detector input. Log fallback reasons and actual backend. A missing checkpoint must leave the core demo runnable.
+- **Development order.** Start a U-Net dataset pilot after Phase 17, validate against OptiX after Phase 22 and integrate with the inference runtime after Phase 25. Keep experiments independently runnable and off the v1 critical path. Each extension gets a config, smoke test, measured baseline and disable switch before promotion.
+
+### Add-on A — Train and deploy our own U-Net
+
+**Question.** At the same camera deadline, can a small in-house network preserve thin geometry and detection recall better than raw or OptiX-denoised frames? Train offline with our renderer. Deploy the frozen checkpoint through TensorRT. This is a new model trained from random initialization, independent of the vendor denoiser. Start with single-frame denoising.
+
+1. **A1 • Generate paired data.** Extend Phase 17 manifests with scene and asset hashes, pose, intrinsics, resolution, frame time, exposure, pixel filter, SPP, bounce limits, lighting, material version and disjoint random streams. Example pair: 1 SPP → 256 SPP, both at 3 bounces. Check reference convergence on difficult crops at 512 SPP before scaling capture. Store linear floating-point RGB and primary guides losslessly. Validate finite values, dimensions, alignment and background conventions. Keep the high-SPP image out of all network inputs.
+2. **A2 • Prevent leakage.** Split by scene/layout and trajectory before generating crops. Keep related cameras, adjacent frames, alternate seeds and crops of the same scene together. Reserve unseen lighting and moving objects for stress tests. Freeze a final test set outside model and scheduler tuning. Start with a diffuse box, several object arrangements and distinct warehouse layouts. Record asset permissions. Verify that a tiny model can overfit a handful of aligned patches before an expensive training run.
+3. **A3 • Build a baseline.** Implement a compact [U-Net](https://arxiv.org/abs/1505.04597) in PyTorch. Start with RGB only, then 11 channels comprising noisy RGB (3), albedo (3), signed camera normals (3), normalized forward depth (1) and hit mask (1). Use a fixed depth scale and zero invalid guides. Train each input variant separately. Compare three downsampling stages, widths 32/64/128 with a 256-channel bottleneck, 3×3 convolutions and ReLU, bilinear upsampling with skip concatenation and a 1×1 RGB head. Pad to multiples of eight and crop back. Skip connections preserve spatial detail while lower-resolution features provide context.
+4. **A4 • Train and evaluate.** Start with 128×128 aligned crops, AdamW and a validation-based checkpoint. Use a fixed positive exposure scale s and transform linear nonnegative RGB with `log1p(RGB / s)`. Minimize mean absolute error in that space, invert with `s * expm1(prediction)` in FP32 and check for nonfinite values. Evaluate highlights in linear HDR too. Record training seeds, learning rate, precision, dataset split hashes and weights. Start without geometric augmentation. Any flip must also transform directional guides. Compare raw, the CUDA filter, OptiX and both U-Nets on the same held-out frames.
+5. **A5 • Export and integrate.** Use [PyTorch ONNX export](https://docs.pytorch.org/docs/stable/onnx_export.html). Validate PyTorch → ONNX Runtime → TensorRT FP32 → FP16 on identical saved tensors before measuring speed. Start with a fixed shape and batch one. Then add tested shape profiles. Store weights, model hash, tensor schema, transforms and build environment together. Rebuild engines for the deployment target. Keep Python and training dependencies outside the C++ runtime.
+6. **A6 • Write custom CUDA kernels.** Implement `packDenoiserInput` for strided float4 → normalized planar guides and `unpackDenoiserOutput` for inverse HDR mapping and cropping. Compare with the training transforms on an HDR ramp, invalid depth, odd dimensions and padded rows. Test a fused variant against staged kernels. If tiling is required, measure halo size, seam error and added latency. Profile under simultaneous perception, including workspace and queue contention.
+7. **A7 • Decide whether to ship.** Compare quality, flicker, small-object recall, p95/p99 latency, on-time detections and peak VRAM with the v1 backend. Publish the checkpoint or reproducible training recipe where licenses permit, model card, failure crops and measurements. A slower or less reliable model can remain a reproducible research result. Retain the baseline as the default until a mode meets the declared acceptance thresholds.
+
+**Separate learning objectives.** After spatial parity, try a temporal U-Net with reprojected previous output, motion validity and reset tests from Phase 23. Train on sequences and evaluate accumulated drift. For learned indirect illumination, capture 0/1-bounce inputs and 8-bounce references under a different task ID. Compare against equal-depth denoising and equal-time tracing. Missing light is ambiguous. Report energy bias and failures under unseen lighting. Never pool these pairs into the ordinary denoising benchmark.
+
+### Add-on B — Super-resolution and novel views
+
+- **Same camera, larger image.** Run Phase 29's bilinear, OptiX joint 2× and pretrained SR comparisons first. Optionally train a separate 2× U-Net head on actual low-resolution noisy renders paired with native high-resolution references at matched field of view and pixel footprints. Compare a two-pass denoise → upscale pipeline with joint reconstruction at equal time. Use CUDA resampling and tile stitching. Inspect text, thin rails, temporal shimmer and missed detections. Viewer output is the first deployment target.
+- **New camera position.** For a true novel-view experiment, [AnySplat](https://github.com/InternRobotics/AnySplat) documents a pretrained multi-view to Gaussian pipeline. Start offline with calibrated held-out viewpoints of a static aisle. Align scale and coordinates to the simulation and compare with geometry-rendered views. Measure scene preparation, view synthesis cost, coverage holes and occlusion failures independently. Keep dynamic actors and labels tied to simulation geometry. This remains a distinct renderer experiment.
+- **Other comparisons.** Try [published OIDN weights](https://github.com/RenderKit/oidn-weights) through OIDN's supported format, or [Neural Partitioning Pyramids](https://github.com/balintio/nppd) on its reference inputs. [Adobe SBMC](https://github.com/adobe/sbmc) needs sample-level features, so budget a separate capture schema. Verify weight terms, input semantics and reference execution before attempting any conversion. DLSS, neural texture compression and online radiance caching keep their separate prerequisites below.
+
+### Add-on C — Omniverse and Isaac Sim
+
+**First route, recommended.** Export supported OpenUSD assets and recorded time-stamped poses. Convert units, up axis, handedness, camera conventions and material subsets in Phase 31. Our OptiX backend renders the frames and provides exactly the guides used in training. Move to a live Kit/Isaac state adapter only after matching a reference pose, projected landmarks, depth and moving-object timestamps. Compare an offline replay against live playback.
+
+**Second route, external camera frames.** Consume [Isaac Sim camera outputs](https://docs.isaacsim.omniverse.nvidia.com/latest/sensors/isaacsim_sensors_camera.html) through a version-pinned adapter. Inspect available [RTX render outputs](https://docs.omniverse.nvidia.com/rtx/aov.html), exposure, prior filtering, guide spaces, latency and buffer lifetime. Start with recorded frames and explicit copies. Permit GPU interop only after verifying device, ownership and fences. Validate on held-out simulator frames for domain shift. If only tone-mapped or already denoised RGB is available, bypass the HDR network or use a separately validated RGB model. Do not fabricate missing guides or assume access to raw noisy radiance.
+
+**Integration test.** Replay two cameras with known IDs and a moving occluder. Verify capture time versus delivery time, orientation, depth units, reset behavior and absence of double filtering. Return a processed preview or perception result to a separate consumer. Replacing the built-in Omniverse RTX renderer or its internal denoiser is outside this adapter contract.
+
 ## Neural rendering experiments
 
 **Proposed work for Phases 21–33.** Can a reconstructed 1-SPP frame preserve a distant worker, a pallet edge and a moving forklift as reliably as spending the same GPU time on extra rays? Measure the answer separately for the viewer and the detector. Keep the original Phases 1–20 intact. Their captures, timing harness and profiling tools supply the baselines.
@@ -213,7 +261,7 @@ At each current pixel store the previous-to-current displacement in pixels for O
 | Option | Integration cost and decision |
 |---|---|
 | [DLSS Ray Reconstruction](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) | Separate viewer prototype. Budget for a supported D3D/Vulkan integration, resource synchronization, camera constants, jitter, motion, depth and material guides. The existing OpenGL presentation path cannot simply call this as an OptiX filter. First demonstrate a supported sample and account for interop copies. |
-| [Neural radiance caching](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) | Estimates indirect light during path tracing. The cited method learns online, which changes the pretrained-only scope. Defer to a separate research branch. A useful control is equal-time fixed bounce depth versus cached path termination, measuring bias after lights move. |
+| [Neural radiance caching](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) | Estimates indirect light during path tracing. The cited method learns online, which requires training inside the live renderer. Defer to a separate research branch. A useful control is equal-time fixed bounce depth versus cached path termination, measuring bias after lights move. |
 | [Neural texture compression](https://github.com/NVIDIA-RTX/RTXNTC) | Relevant once texture residency dominates VRAM. Compare precompressed assets with conventional block compression at matched quality. Measure decode cost, material bandwidth and impact on simultaneous inference. Keep asset fitting outside the runtime. |
 | [3D Gaussian splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) | A different scene representation for novel views. Consider a prebuilt static warehouse background only in an isolated experiment. Camera coverage, occlusion against dynamic meshes, metric depth and instance labels require separate validation. |
 
@@ -283,7 +331,7 @@ For Phase 33, publish paired crops and motion clips, the machine-readable run ma
 
 ## Implementation boundary: what we are NOT building now
 
-- No custom neural training, finetuning, or PyTorch U-Net training pipeline.
+- The v1 runtime has no training dependency. Add-on A owns offline training, export and optional custom inference.
 - No production-grade robot physics simulator written from scratch; reuse recorded trajectories, then existing robotics/simulation tools.
 - No custom LiDAR/radar/physically validated sensor fidelity in v1 (RGB is the primary sensor).
 - No replacement for NVIDIA Omniverse RTX rendering internals.
