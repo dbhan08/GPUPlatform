@@ -4,7 +4,7 @@ Real-time neural graphics for [GPUPlatform](../../README.md).
 
 A custom CUDA/OptiX path tracer being developed into a **multi-camera physical-AI simulation and perception backend**. After the renderer foundation, pretrained neural denoising and a separate TensorRT perception engine will process time-stamped robot-camera frames using deadline-aware inference batching.
 
-The renderer is the current focus. **No neural model training from scratch.** See [Physical-AI roadmap](../../docs/PHYSICAL_AI_ROADMAP.md) for multi-camera, pretrained inference, GPU memory, scheduling and simulation integration.
+The renderer is the current focus. v1 uses pretrained inference. [Optional modules](../../docs/PHYSICAL_AI_ROADMAP.md#finishing-v1-and-adding-research-modules) include a self-trained U-Net, super-resolution and simulator adapters. See [Physical-AI roadmap](../../docs/PHYSICAL_AI_ROADMAP.md) for multi-camera, pretrained inference, GPU memory, scheduling and simulation integration.
 
 ## Status
 
@@ -34,7 +34,7 @@ neuralrender/
 │   └── host/          # CPU-side runtime, window, scheduling
 ├── shaders/           # OpenGL blit
 ├── scenes/            # meshes, glTF/OBJ inputs
-├── datasets/          # aligned evaluation captures; not a training pipeline — gitignored
+├── datasets/          # evaluation and optional training captures in separate splits — gitignored
 ├── external/          # third-party (glm, tinyobj/tinygltf, stb, tinyexr)
 └── cmake/             # FindOptiX, toolchain helpers
 ```
