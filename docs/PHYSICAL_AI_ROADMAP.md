@@ -6,6 +6,68 @@
 
 See the [120 FPS benchmark and optional adaptive inference and serving tracks](#120-fps-viewer-benchmark), [neural rendering experiments](#neural-rendering-experiments), the [custom CUDA kernel plan](#custom-cuda-kernel-plan) and the [benchmark protocol](#reconstruction-and-inference-benchmark-protocol) for implementation choices and acceptance tests.
 
+## Complete GPUPlatform architecture
+
+[Renderer phases 1–20](../PLATFORM.md#renderer-development-phases) and [runtime phases 21–33](#post-renderer-implementation-phases) lead to the [standalone v1 release](#finishing-v1-and-adding-research-modules). A–E are optional extensions. FlashServe is an independent backend that may later share GPU admission and memory controls through E.
+
+```text
+GPUPlatform
+│
+├── NeuralRenderRT v1 — Phases 1–33
+│   ├── Custom CUDA/OptiX path tracer
+│   ├── Neural reconstruction
+│   ├── Multi-camera simulation
+│   ├── TensorRT perception
+│   ├── Custom CUDA kernels
+│   ├── Adaptive GPU scheduling
+│   └── 120 FPS viewer benchmark
+│
+├── A. Custom neural networks
+│   ├── Dataset generation
+│   ├── U-Net training
+│   ├── Temporal denoising
+│   ├── Learned indirect illumination
+│   └── ONNX / TensorRT deployment
+│
+├── B. Neural graphics extensions
+│   ├── NRD comparison
+│   ├── Neural super-resolution
+│   ├── DLSS / FSR / XeSS
+│   ├── Neural radiance caching
+│   ├── Neural texture compression
+│   └── Gaussian splatting
+│
+├── C. Simulation integration
+│   ├── OpenUSD
+│   ├── NVIDIA Omniverse
+│   ├── Isaac Sim
+│   ├── Robotics sensor simulation
+│   └── Optional ROS 2 integration
+│
+├── D. Adaptive inference extensions
+│   ├── Multiple model sizes
+│   ├── Precision selection
+│   ├── Model residency
+│   ├── Quality-aware model selection
+│   └── Frame-budget optimization
+│
+├── E. GPU serving infrastructure
+│   ├── Worker orchestration
+│   ├── Model registry
+│   ├── API gateway
+│   ├── Redis / PostgreSQL
+│   ├── S3 / MinIO
+│   └── Observability
+│
+└── FlashServe — Independent project
+    ├── LLM inference
+    ├── Transformer kernels
+    ├── Paged KV cache
+    └── Token-level continuous batching
+```
+
+The [120 FPS benchmark](#120-fps-viewer-benchmark) measures viewer performance separately from sensor deadlines. B covers reconstruction techniques, while D chooses among validated implementations under load.
+
 ## Product: what the system actually does
 
 A simulated robot (later several robots) moves through a warehouse or industrial digital twin. Its cameras generate time-stamped viewpoints of a changing scene. NeuralRenderRT path traces those viewpoints at low SPP, reconstructs camera frames with pretrained inference components, and runs a **separate pretrained perception network through TensorRT**. A GPU runtime balances rendering, reconstruction, and perception across competing sensor deadlines.
