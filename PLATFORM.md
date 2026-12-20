@@ -101,7 +101,7 @@ scene + camera/robot motion (glTF/GLB initially, OpenUSD optional later)
 
 **GPU competencies retained:** C++/CUDA kernels, OptiX ray tracing, TensorRT, FP16, GPU memory lifetimes/VRAM budgeting, CUDA streams/events, CUDA Graphs when beneficial, Nsight Systems/Compute, asynchronous GPU execution, model request batching, and quality/deadline-aware scheduling.
 
-No neural model training from scratch. The OptiX AI Denoiser does **not** use TensorRT; TensorRT runs a separate pretrained perception model (or optional compatible external reconstruction/SR model). FlashServe remains a separate LLM serving project with its own paged KV cache and token-level continuous batching.
+v1 ships with pretrained inference. An optional offline project trains a custom U-Net for a separate TensorRT reconstruction engine. The OptiX AI Denoiser does **not** use TensorRT; TensorRT runs a separate pretrained perception model (or optional compatible external reconstruction/SR model). FlashServe remains a separate LLM serving project with its own paged KV cache and token-level continuous batching.
 
 **Performance targets:** initially 2–4 camera streams at 30/60 Hz if measured feasible on the RTX 5080; latency/quality/deadline-miss metrics for the entire sensor-to-perception path. A separate interactive **120 FPS / 8.33 ms** viewer mode is an aspirational stretch goal rather than a blanket guarantee.
 
@@ -269,7 +269,7 @@ neural model
 clean RGB
 ```
 
-These buffers serve inference and image-quality evaluation, not training. Later sensor integration adds camera timestamps, motion vectors, and object IDs.
+These buffers support inference and image-quality evaluation. The optional U-Net dataset uses separate training captures with the same schema. Later sensor integration adds camera timestamps, motion vectors, and object IDs.
 
 ---
 
@@ -724,7 +724,7 @@ Continue with [Physical-AI Visual Simulation Runtime — Phases 21–33](./docs/
 
 The final application is a warehouse/robotics visual simulation with multiple cameras, pretrained neural denoising, temporal reconstruction, a **separate** TensorRT perception backend, deadline-aware cross-camera dynamic inference batching, GPU memory pools, CUDA streams/Graphs, Nsight-based profiling, and adaptive quality/deadline scheduling. Optional super-resolution supports visualization and OpenUSD/Isaac Sim bridging is a later integration.
 
-High-SPP references are for evaluation, not model training. No custom PyTorch U-Net training phase is planned.
+Reserve high-SPP test references for evaluation. [The v1 release and optional modules](./docs/PHYSICAL_AI_ROADMAP.md#finishing-v1-and-adding-research-modules) cover separate training pairs, a PyTorch U-Net exported through ONNX to TensorRT, super-resolution, novel views and Omniverse adapters.
 
 Main systems question:
 
