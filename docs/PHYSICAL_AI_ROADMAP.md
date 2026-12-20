@@ -4,7 +4,7 @@
 >
 > **Scope:** extend the existing C++/CUDA/OptiX renderer into a GPU-native, deadline-aware, multi-camera RGB simulation and perception backend for a warehouse/robotics demo. **v1 runs with pretrained models.** [Optional research modules](#finishing-v1-and-adding-research-modules) include training and deploying our own U-Net.
 
-See [neural rendering experiments](#neural-rendering-experiments), the [custom CUDA kernel plan](#custom-cuda-kernel-plan) and the [benchmark protocol](#reconstruction-and-inference-benchmark-protocol) for implementation choices and acceptance tests.
+See the [120 FPS benchmark and optional adaptive inference and serving tracks](#120-fps-viewer-benchmark), [neural rendering experiments](#neural-rendering-experiments), the [custom CUDA kernel plan](#custom-cuda-kernel-plan) and the [benchmark protocol](#reconstruction-and-inference-benchmark-protocol) for implementation choices and acceptance tests.
 
 ## Product: what the system actually does
 
@@ -120,7 +120,7 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 - **Done:** stable VRAM, no use-after-recycle, repeatable long-run multi-camera operation.
 
 ### Phase 28 — Quality-aware and deadline-aware scheduling
-- Separate **sensor frame deadlines**, **inference freshness deadlines**, and optional **120-FPS viewer target (8.33 ms)**.
+- Separate **sensor frame deadlines**, **inference freshness deadlines**, and the **120-FPS viewer target (8.33 ms)**.
 - Predict render and inference cost using measured per-mode/shape/scene telemetry; reserve scheduling headroom.
 - Select SPP, render resolution, temporal quality, reconstruction mode and per-camera priority; control batch waiting and backpressure.
 - Use hysteresis, deadline-aware admission, and safe overload behavior (drop obsolete requests rather than hiding lateness).
@@ -204,6 +204,43 @@ These begin **after the existing renderer Phases 1–20**. Do not restart or ove
 **Second route, external camera frames.** Consume [Isaac Sim camera outputs](https://docs.isaacsim.omniverse.nvidia.com/latest/sensors/isaacsim_sensors_camera.html) through a version-pinned adapter. Inspect available [RTX render outputs](https://docs.omniverse.nvidia.com/rtx/aov.html), exposure, prior filtering, guide spaces, latency and buffer lifetime. Start with recorded frames and explicit copies. Permit GPU interop only after verifying device, ownership and fences. Validate on held-out simulator frames for domain shift. If only tone-mapped or already denoised RGB is available, bypass the HDR network or use a separately validated RGB model. Do not fabricate missing guides or assume access to raw noisy radiance.
 
 **Integration test.** Replay two cameras with known IDs and a moving occluder. Verify capture time versus delivery time, orientation, depth units, reset behavior and absence of double filtering. Return a processed preview or perception result to a separate consumer. Replacing the built-in Omniverse RTX renderer or its internal denoiser is outside this adapter contract.
+
+## 120 FPS viewer benchmark
+
+**Phase 28 defines the controller. Phase 30 profiles it. Phase 33 publishes the result, even if the GPU misses the target.** The required deliverable is a reproducible measurement. Reaching 120 FPS is a stretch goal. The two-camera product can ship independently of the result.
+
+| Workload | Clock | What counts |
+|---|---|---|
+| Interactive spectator | 120 Hz, 8.333 ms per display slot | A newly rendered and reconstructed view with its own pose and frame ID. Track presentation cadence separately from rendering latency. |
+| Robot cameras | 30 or 60 Hz each, 33.333 or 16.667 ms per capture | One time-stamped capture per camera per requested slot. Report per-camera rates and drops even when the aggregate rate looks good. |
+| Perception | Explicit maximum age per camera | Time from sensor capture through reconstruction, queueing, preprocessing, inference and postprocessing to usable detection. A late result remains late even if inference alone was fast. |
+
+1. Replay the same 60-second route after warm-up with viewer alone, sensors plus perception alone, then both together. Start at 1920×1080 viewer output and two 720p sensors at 30 Hz. Repeat with 60 Hz and four cameras where feasible. Publish GPU, driver, display refresh, presentation mode, camera settings, seeds and the measured sustainable configuration.
+2. For 7,200 scheduled viewer slots, count on-time fresh frames, misses, duplicates and dropped requests. Count at most one success per slot. Measure present intervals and request-to-present latency separately at p50/p95/p99. Report longest miss streak, input/output resolution, quality and model changes. Use one monotonic clock for wall-time deadlines. CUDA events measure GPU stages. If presentation telemetry is unavailable, label the result render throughput only. Report any interpolated display frames separately.
+3. Compare fixed quality, adaptive rendering alone, then joint rendering and model selection. Use the same camera trajectory and perception load. A 120 FPS average can hide stutter. Report sustained 120 Hz only for a window with a fresh presentation in every slot, and always disclose sensor misses and detection quality.
+4. Under overload protect sensor deadlines first. Reduce viewer cost or skip a viewer update, record the reason and show recovery after load falls. A profiler trace should explain at least one missed deadline. Do not add overlapping stage durations to infer end-to-end latency.
+
+## Further extensions after the viewer benchmark
+
+### Add-on D — Adaptive model selection
+
+Extend the Phase 28 controller without requiring every backend to be installed. A mode is a tested combination of internal resolution, 1/2/4 SPP, bounce limit, spatial or temporal reconstruction, upscaler, model size, precision and batch profile. Keep the target illumination fixed for denoising comparisons. Label any reduced-bounce tradeoff separately.
+
+- **Backend inventory.** Add NVIDIA NRD as a non-neural spatiotemporal baseline alongside OptiX and the optional U-Net. Evaluate AMD FSR and Intel XeSS alongside DLSS and the CUDA resize baseline. Record exact versions, required graphics API, motion/depth/jitter conventions, licensing and interop costs. Run a supported sample first. Mark incompatible backends unavailable and keep OpenGL presentation working.
+- **Model ladder.** Start with two measured choices. Add small, medium and large denoisers or upscalers only when distinct weights or engine variants exist. Compare FP32 and FP16, then FP8 only on compatible hardware, operators and validated model exports. Check precision-specific errors, memory and recall. Do not assume that the biggest model is best.
+- **Offline profiling.** Record quality, small-object recall, p95/p99 cost, peak VRAM, engine warm-up and switching overhead by camera count and workload. Remove dominated modes. Keep engine identity, active profile, residency and history compatibility in the registry.
+- **Runtime decision.** Reject modes outside the VRAM budget, quality floor or sensor freshness limits. Use observed queue delay and mixed-workload timings to predict completion with headroom. Select the best feasible viewer quality. Include switch cost, reset incompatible history, require a minimum dwell time and use hysteresis for upgrades. If none fit, fall back to the cheapest validated mode and report missed work.
+- **Exit test.** Replay a burst of sensor arrivals, a camera cut and a model eviction. Compare the joint controller against fixed and render-only policies. Report switch count, cold starts, late results, quality and memory. Keep a simpler controller if it wins.
+
+### Add-on E — GPU inference serving after v1
+
+Build on the Phase 32 local interface. Keep the single-machine demo runnable without external services.
+
+1. **API and workers.** Add gRPC submission and streaming results, optional REST job management, request IDs, deadlines, bounded queues, cancellation, backpressure and retry-safe job state. Start with one GPU worker managing colocated render and inference stages. Measure transfers before splitting workers across processes or hosts.
+2. **Registry and residency.** Version scenes, weights, TensorRT build manifests and compatible profiles. Reserve memory before admission, pin in-flight resources until completion events fire and evict only idle entries. Measure load time, hit rate and eviction stalls. Test missing artifacts and worker restart.
+3. **Control plane.** Use PostgreSQL for durable metadata, Redis for transient coordination where needed and S3/MinIO for versioned artifacts and asynchronous captures. Keep full-resolution frame buffers on the GPU during local inference. Test service outages without blocking a local camera loop on per-frame database calls.
+4. **Operations.** Expose queue depth, on-time goodput, p99 latency, GPU memory, model switches, drops and worker failures through Prometheus/Grafana. Replay overload and recovery. Demonstrate bounded memory, correct result attribution and no duplicate completed jobs after retries.
+5. **Shared GPUPlatform extension.** Keep FlashServe's transformer kernels, paged KV cache and token-level continuous batching separate. Later compare isolated execution against a shared admission controller with VRAM reservations for both backends. Measure camera deadlines alongside LLM time-to-first-token and inter-token latency.
 
 ## Neural rendering experiments
 
@@ -320,7 +357,7 @@ For Phase 33, publish paired crops and motion clips, the machine-readable run ma
 4. Feed frames to TensorRT perception; overlay time-stamped detections and show inference latency.
 5. Enable cross-camera dynamic batching; expose queue wait, batch utilization and p95 inference delay.
 6. Increase camera count or scene complexity; show the scheduler change rendering quality or drop stale work to protect deadlines.
-7. Optionally stream an interactive 120-FPS spectator camera as a separate workload.
+7. Run the [120 FPS viewer benchmark](#120-fps-viewer-benchmark) and report the achieved frame rate and sensor impact.
 
 **Quantitative report**
 - Frame/sensor deadline miss rate, p50/p95 end-to-end sensor-to-perception latency (including queue), jitter, and aggregate FPS across cameras.
